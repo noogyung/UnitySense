@@ -47,7 +47,7 @@ export const DEFAULT_BLAME_COLUMN_WIDTH = 20;
 export const DEFAULT_BLAME_INLINE_FORMAT = '${author} - ${date} - ${summary}';
 
 const UNCOMMITTED_SHA = '0000000000000000000000000000000000000000';
-const HEADER_RE = /^([0-9a-f]{40})\s+(\d+)\s+(\d+)(?:\s+(\d+))?$/;
+const HEADER_RE = /^([0-9a-f]{40,64})\s+(\d+)\s+(\d+)(?:\s+(\d+))?$/;
 const DATE_TOKEN_RE = /YYYY|YY|MM|M|DD|D|HH|H|mm|m|ss|s/g;
 
 export function parseGitBlamePorcelain(output: string): GitBlameLineInfo[] {

@@ -142,7 +142,7 @@ describe('Shader LSP Release Regression Suite', () => {
     const expanded = prepass.preprocess(hlsl, 'file:///test.compute');
     expect(expanded.synthesizedSymbols.some((s) => s.name === '_ColorTex')).toBe(true);
     expect(expanded.synthesizedSymbols.some((s) => s.name === '_DepthTex')).toBe(true);
-    expect(expanded.synthesizedSymbols.some((s) => s.name === '_OutTex' && s.returnType.includes('RWTexture2D'))).toBe(true);
+    expect(expanded.synthesizedSymbols.some((s) => s.name === '_OutTex' && Boolean(s.returnType?.includes('RWTexture2D')))).toBe(true);
     expect(expanded.synthesizedSymbols.some((s) => s.name === '_OutXR' && s.returnType === 'RWTexture2D<float>')).toBe(true);
 
     const ctx = createTempContext();

@@ -10,3 +10,4 @@ test-output/
 coverage/
 UnityBrain.vsix
 test-fixtures/
+node_modules/

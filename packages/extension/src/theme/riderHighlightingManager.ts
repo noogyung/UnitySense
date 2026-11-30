@@ -76,12 +76,6 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'keyword.control.hlsl',
       'storage.type.hlsl',
       'storage.modifier.hlsl',
-      'keyword',
-      'storage.type',
-      'storage.modifier',
-      'constant.language.boolean',
-      'variable.language.this',
-      'constant.language',
     ],
     settings: { foreground: '#6C95EB' },
   },
@@ -99,13 +93,6 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'entity.name.function.preprocessor.cs',
       'entity.name.type.shaderlab',
       'support.type.hlsl',
-      'entity.name.type.namespace',
-      'entity.name.type.class',
-      'entity.name.type.struct',
-      'support.type.primitive',
-      'support.class',
-      'support.type.exception',
-      'entity.name.type',
     ],
     settings: { foreground: '#C191FF' },
   },
@@ -115,8 +102,6 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'entity.name.type.interface.cs',
       'entity.name.type.enum.cs',
       'entity.name.type.type-parameter.cs',
-      'entity.name.type.interface',
-      'entity.name.type.enum',
     ],
     settings: { foreground: '#E1BFFF' },
   },
@@ -132,11 +117,6 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'variable.other.constant.cs',
       'support.variable.semantic.hlsl',
       'variable.other.property.shaderlab',
-      'entity.name.variable.enum-member',
-      'entity.name.variable.field',
-      'entity.name.variable.property',
-      'variable.other.object.property',
-      'variable.other.enummember',
     ],
     settings: { foreground: '#65C3CC' },
   },
@@ -147,9 +127,6 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'support.function.cs',
       'entity.name.function.hlsl',
       'support.function.hlsl',
-      'entity.name.function',
-      'support.function.magic',
-      'support.function.builtin',
     ],
     settings: { foreground: '#3ACC9B' },
   },
@@ -163,8 +140,6 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'entity.name.variable.tuple-element.cs',
       'variable.other.readwrite.cs',
       'variable.other.object.cs',
-      'variable.parameter',
-      'entity.name.variable.local',
     ],
     settings: { foreground: '#D0D0D0' },
   },
@@ -173,8 +148,6 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
     scope: [
       'keyword.operator.cs',
       'keyword.operator.arrow.cs',
-      'keyword.operator',
-      'keyword.other.unit',
       'punctuation.cs',
       'punctuation.accessor.cs',
       'punctuation.separator.colon.cs',
@@ -188,9 +161,6 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'punctuation.squarebracket.close.cs',
       'punctuation.definition.typeparameters.begin.cs',
       'punctuation.definition.typeparameters.end.cs',
-      'punctuation.parenthesis.open',
-      'punctuation.parenthesis.close',
-      'punctuation.terminator.statement',
     ],
     settings: { foreground: '#BDBDBD' },
   },
@@ -211,13 +181,6 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'keyword.operator.expression.when.cs',
       'keyword.operator.expression.with.cs',
       'keyword.operator.expression.switch.cs',
-      'keyword.operator.expression.await',
-      'keyword.operator.expression.new',
-      'keyword.operator.expression.instanceof',
-      'keyword.operator.expression.typeof',
-      'keyword.operator.expression.keyof',
-      'keyword.operator.expression.in',
-      'keyword.operator.expression.delete',
     ],
     settings: { foreground: '#6C95EB' },
   },
@@ -229,23 +192,17 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'string.interpolated.cs',
       'punctuation.definition.string.begin.cs',
       'punctuation.definition.string.end.cs',
-      'string.quoted.double',
-      'string.interpolated.double',
-      'string.quoted.single',
-      'meta.preprocessor.include',
-      'string.interpolated.single',
-      'string.template',
     ],
     settings: { foreground: '#C9A26D' },
   },
   {
     name: `${MANAGED_RULE_PREFIX} String Escape Sequences`,
-    scope: ['constant.character.escape.cs', 'constant.character.escape'],
+    scope: ['constant.character.escape.cs'],
     settings: { foreground: '#E1BFFF' },
   },
   {
     name: `${MANAGED_RULE_PREFIX} Numbers`,
-    scope: ['constant.numeric.cs', 'constant.numeric'],
+    scope: ['constant.numeric.cs'],
     settings: { foreground: '#ED94C0' },
   },
   {
@@ -256,7 +213,6 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'comment.block.cs',
       'comment.block.documentation.cs',
       'punctuation.definition.comment.cs',
-      'comment',
     ],
     settings: { foreground: '#85C46C' },
   },
@@ -388,7 +344,7 @@ export class RiderHighlightingManager implements vscode.Disposable {
           e.affectsConfiguration('unitySense.csharp.riderHighlighting.enabled') ||
           e.affectsConfiguration('unitySense.csharp.riderHighlighting.distinguishStructs')
         ) {
-          void this.syncFromConfig();
+          void this.syncFromConfig().catch(() => {});
         }
       }),
     );
@@ -399,7 +355,7 @@ export class RiderHighlightingManager implements vscode.Disposable {
     if (typeof winWithTheme.onDidChangeActiveColorTheme === 'function') {
       this.disposables.push(
         winWithTheme.onDidChangeActiveColorTheme(() => {
-          void this.syncFromConfig();
+          void this.syncFromConfig().catch(() => {});
         }),
       );
     }
@@ -443,15 +399,23 @@ export class RiderHighlightingManager implements vscode.Disposable {
     return next;
   }
 
+  private pendingSync = false;
+
   public async syncFromConfig(): Promise<void> {
-    if (this.updating) return;
+    if (this.updating) {
+      this.pendingSync = true;
+      return;
+    }
     this.updating = true;
     try {
-      if (this.isEnabled() && !this.isActiveLightTheme()) {
-        await this.applyOverlay(this.shouldDistinguishStructs());
-      } else {
-        await this.removeOverlayIfApplied();
-      }
+      do {
+        this.pendingSync = false;
+        if (this.isEnabled() && !this.isActiveLightTheme()) {
+          await this.applyOverlay(this.shouldDistinguishStructs());
+        } else {
+          await this.removeOverlayIfApplied();
+        }
+      } while (this.pendingSync);
     } finally {
       this.updating = false;
     }
@@ -573,9 +537,11 @@ export class RiderHighlightingManager implements vscode.Disposable {
   }
 
   private isActiveLightTheme(): boolean {
-    const kind = (vscode.window as unknown as { activeColorTheme?: { kind?: number } })
+    const kind = (vscode.window as unknown as { activeColorTheme?: { kind?: vscode.ColorThemeKind } })
       .activeColorTheme?.kind;
-    return kind === 1 || kind === 4;
+    const lightKind = vscode.ColorThemeKind?.Light ?? 1;
+    const hcLightKind = vscode.ColorThemeKind?.HighContrastLight ?? 4;
+    return kind === lightKind || kind === hcLightKind;
   }
 
   private async applyOverlay(distinguishStructs: boolean): Promise<void> {
@@ -728,8 +694,6 @@ export class RiderHighlightingManager implements vscode.Disposable {
       ? backup.previousCSharpSemanticHighlighting
       : undefined;
 
-    await this.setBackup(undefined);
-
     await this.writeGlobalSemanticCustomizations(
       Object.keys(nextSemantic).length > 0 ? nextSemantic : undefined,
     );
@@ -737,6 +701,7 @@ export class RiderHighlightingManager implements vscode.Disposable {
       Object.keys(nextToken).length > 0 ? nextToken : undefined,
     );
     await this.writeCSharpLanguageEditorOverrides(restoredBracket, restoredSemantic);
+    await this.setBackup(undefined);
   }
 
   public dispose(): void {

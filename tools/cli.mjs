@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { stripTypeScriptTypes, builtinModules } from 'node:module';
+import { builtinModules, createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
+const rootRequire = createRequire(import.meta.url);
 
 function walkFiles(dir, predicate, results = []) {
   if (!fs.existsSync(dir)) return results;
@@ -260,19 +261,23 @@ function cmdInstall() {
     'tsconfig.base.json',
     'UnityBrain.sln',
     'packages/extension/src/contracts/index.ts',
-    'node_modules/vitest/package.json',
-    'node_modules/vscode/package.json',
+    'tools/test-shims/vitest/index.mjs',
+    'tools/test-shims/vscode/index.mjs',
+    'node_modules/typescript/bin/tsc',
+    'node_modules/esbuild/package.json',
     'node_modules/fast-xml-parser/package.json',
     'node_modules/vscode-jsonrpc/package.json',
     'node_modules/vscode-languageserver/package.json',
+    'node_modules/vscode-languageserver-textdocument/package.json',
+    'node_modules/vscode-languageclient/package.json',
   ];
   const missing = required.filter((rel) => !fs.existsSync(path.join(ROOT, rel)));
   if (missing.length > 0) {
-    console.error('Missing workspace files:', missing.join(', '));
+    console.error('Missing workspace files (run npm install first):', missing.join(', '));
     process.exit(1);
   }
   const dotnetVer = execFileSync('dotnet', ['--version'], { encoding: 'utf8' }).trim();
-  console.log(`Offline workspace ready. Node ${process.version}, .NET SDK ${dotnetVer}`);
+  console.log(`Workspace ready. Node ${process.version}, .NET SDK ${dotnetVer}`);
 }
 
 function cmdExtractApi() {
@@ -310,77 +315,23 @@ function cmdTypecheck() {
     }
   }
 
-  let checked = 0;
-  for (const file of tsFiles) {
-    const src = fs.readFileSync(file, 'utf8');
-    let transformed;
-    try {
-      transformed = stripTypeScriptTypes(src, {
-        mode: 'transform',
-      });
-    } catch (err) {
-      errors.push(`${path.relative(ROOT, file)}: TypeScript syntax error: ${err.message}`);
-      continue;
-    }
-
-    const cleanJs = stripJsCommentsOnly(transformed);
-    const staticImportRe = /\b(?:import|export)\s+([\s\S]*?)\s+from\s+['"]([^'"]+)['"]|\b(?:import|export)\s*['"]([^'"]+)['"]/g;
-    let m;
-    while ((m = staticImportRe.exec(cleanJs)) !== null) {
-      const clause = (m[1] ?? '').trim();
-      const spec = m[2] ?? m[3];
-      const resolved = resolveTargetFile(file, spec);
-      if (!resolved.ok) {
-        errors.push(`${path.relative(ROOT, file)}: Unresolved import '${spec}'`);
-        continue;
-      }
-      if (resolved.filePath && clause) {
-        const namedMatch = /\{([^}]+)\}/.exec(clause);
-        if (namedMatch) {
-          const targetExports = collectModuleValueExports(resolved.filePath);
-          if (targetExports.size > 0) {
-            for (const part of namedMatch[1].split(',')) {
-              const trimmed = part.trim();
-              if (!trimmed) continue;
-              const origName = trimmed.split(/\s+as\s+/)[0].trim();
-              if (origName && !targetExports.has(origName)) {
-                errors.push(
-                  `${path.relative(ROOT, file)}: Missing exported symbol '${origName}' in '${spec}'`,
-                );
-              }
-            }
-          }
-        }
-      }
-    }
-
-    const noStringsJs = stripJsCommentsAndStrings(transformed);
-    void noStringsJs;
-    const dynImportRe = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
-    while ((m = dynImportRe.exec(cleanJs)) !== null) {
-      const spec = m[1];
-      const resolved = resolveTargetFile(file, spec);
-      if (!resolved.ok) {
-        errors.push(`${path.relative(ROOT, file)}: Unresolved dynamic import '${spec}'`);
-      }
-    }
-    checked++;
+  const tscBin = path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
+  if (!fs.existsSync(tscBin)) {
+    console.error('Typecheck failed: node_modules/typescript/bin/tsc not found. Run npm install.');
+    process.exit(1);
   }
 
-  const tscBin = path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
-  if (fs.existsSync(tscBin)) {
-    for (const cfg of [
-      'packages/extension/tsconfig.json',
-      'packages/shader-lsp/tsconfig.json',
-      'tools/api-extractor/tsconfig.json',
-    ]) {
-      const res = spawnSync(process.execPath, [tscBin, '-p', cfg, '--noEmit'], {
-        cwd: ROOT,
-        encoding: 'utf8',
-      });
-      if (res.status !== 0) {
-        errors.push(`tsc -p ${cfg} failed:\n${res.stdout}\n${res.stderr}`);
-      }
+  for (const cfg of [
+    'packages/extension/tsconfig.json',
+    'packages/shader-lsp/tsconfig.json',
+    'tools/api-extractor/tsconfig.json',
+  ]) {
+    const res = spawnSync(process.execPath, [tscBin, '-p', cfg, '--noEmit'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    });
+    if (res.status !== 0) {
+      errors.push(`tsc -p ${cfg} failed:\n${res.stdout}\n${res.stderr}`);
     }
   }
 
@@ -388,7 +339,7 @@ function cmdTypecheck() {
     console.error('Typecheck failed:\n' + errors.join('\n'));
     process.exit(1);
   }
-  console.log(`Typecheck passed: ${checked} TypeScript files, ${jsonFiles.length} JSON files.`);
+  console.log(`Typecheck passed (tsc --noEmit): ${tsFiles.length} TypeScript files, ${jsonFiles.length} JSON files.`);
 }
 
 function cmdTest(filterArg) {
@@ -413,7 +364,7 @@ function cmdTest(filterArg) {
   const loaderUrl = pathToFileURL(path.join(ROOT, 'tools', 'ts-loader.mjs')).href;
   const res = spawnSync(
     process.execPath,
-    ['--no-warnings', '--import', loaderUrl, '--test', ...testFiles],
+    ['--no-warnings', '--import', loaderUrl, '--test', '--test-force-exit', ...testFiles],
     { cwd: ROOT, stdio: 'inherit' },
   );
   process.exit(res.status ?? 1);
@@ -628,53 +579,61 @@ function cmdBuildDaemon() {
   console.log(`Copied daemon artifacts (${chosenTfm}: ${allowedFiles.join(', ')}) to packages/extension/bin/daemon/`);
 }
 
+function loadEsbuild() {
+  try {
+    return rootRequire('esbuild');
+  } catch (err) {
+    console.error('esbuild not found. Run npm install first.', err);
+    process.exit(1);
+  }
+}
+
 function cmdBuildLsp() {
-  const srcRoot = path.join(ROOT, 'packages', 'shader-lsp', 'src');
-  const distRoot = path.join(ROOT, 'packages', 'extension', 'dist', 'shader-lsp');
-  const count = compileTsDirectory(srcRoot, distRoot);
-  fs.writeFileSync(path.join(distRoot, 'package.json'), JSON.stringify({ type: 'module' }, null, 2));
-  console.log(`Built shader-lsp (${count} files) -> packages/extension/dist/shader-lsp/`);
+  const esbuild = loadEsbuild();
+  const entry = path.join(ROOT, 'packages', 'shader-lsp', 'src', 'server.ts');
+  const distDir = path.join(ROOT, 'packages', 'extension', 'dist', 'shader-lsp');
+  fs.rmSync(distDir, { recursive: true, force: true });
+  fs.mkdirSync(distDir, { recursive: true });
+  const outfile = path.join(distDir, 'server.cjs');
+  esbuild.buildSync({
+    entryPoints: [entry],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node20',
+    sourcemap: true,
+    outfile,
+    logLevel: 'warning',
+  });
+  console.log('Built shader-lsp (esbuild CJS bundle) -> packages/extension/dist/shader-lsp/server.cjs');
 }
 
 function cmdBuildExtension() {
   cmdBuildLsp();
-  const srcRoot = path.join(ROOT, 'packages', 'extension', 'src');
+  const esbuild = loadEsbuild();
+  const entry = path.join(ROOT, 'packages', 'extension', 'src', 'extension.ts');
   const distRoot = path.join(ROOT, 'packages', 'extension', 'dist');
-  const count = compileTsDirectory(srcRoot, distRoot, ['shader-lsp']);
-  fs.writeFileSync(path.join(distRoot, 'package.json'), JSON.stringify({ type: 'module' }, null, 2));
-  const cjsEntry = [
-    "'use strict';",
-    '',
-    'let extensionModulePromise = null;',
-    '',
-    'exports.activate = async function activate(context, options) {',
-    '  try {',
-    "    globalThis.__unitybrainVscode = require('vscode');",
-    '  } catch {',
-    '    // Fall back to module-local createRequire when loaded outside VS Code Extension Host',
-    '  }',
-    '  if (!extensionModulePromise) {',
-    "    extensionModulePromise = import('./extension.js');",
-    '  }',
-    '  const mod = await extensionModulePromise;',
-    '  return mod.activate(context, options);',
-    '};',
-    '',
-    'exports.deactivate = async function deactivate() {',
-    '  if (!extensionModulePromise) return;',
-    '  try {',
-    '    const mod = await extensionModulePromise;',
-    "    if (typeof mod.deactivate === 'function') {",
-    '      return mod.deactivate();',
-    '    }',
-    '  } catch {',
-    '    // Ignore deactivate error when activate failed to load module',
-    '  }',
-    '};',
-    '',
-  ].join('\n');
-  fs.writeFileSync(path.join(distRoot, 'extension.cjs'), cjsEntry, 'utf8');
-  console.log(`Built extension (${count} files + extension.cjs) -> packages/extension/dist/`);
+  if (fs.existsSync(distRoot)) {
+    for (const item of fs.readdirSync(distRoot)) {
+      if (item !== 'shader-lsp') {
+        fs.rmSync(path.join(distRoot, item), { recursive: true, force: true });
+      }
+    }
+  }
+  fs.mkdirSync(distRoot, { recursive: true });
+  const outfile = path.join(distRoot, 'extension.cjs');
+  esbuild.buildSync({
+    entryPoints: [entry],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node20',
+    sourcemap: true,
+    external: ['vscode'],
+    outfile,
+    logLevel: 'warning',
+  });
+  console.log('Built extension (esbuild CJS bundle) -> packages/extension/dist/extension.cjs');
 }
 
 function escapeXml(value) {
@@ -976,24 +935,19 @@ ${manifestAssets}
     ...extraEntries,
   ];
 
-  for (const folder of ['dist', 'resources', 'syntaxes', 'snippets', 'analyzers', 'bin']) {
-    collectFilesRecursive(path.join(extDir, folder), `extension/${folder}`, entries);
-  }
-  for (const runtimePkg of ['vscode-languageserver', 'vscode-jsonrpc']) {
+  for (const folder of ['dist', 'resources', 'syntaxes', 'snippets', 'bin']) {
     collectFilesRecursive(
-      path.join(ROOT, 'node_modules', runtimePkg),
-      `extension/node_modules/${runtimePkg}`,
+      path.join(extDir, folder),
+      `extension/${folder}`,
       entries,
-      (_full, name) => !name.endsWith('.d.ts') && !name.endsWith('.d.mts'),
+      (_full, name) => !name.endsWith('.map') && !name.endsWith('.pdb') && name !== '.DS_Store' && name !== 'Thumbs.db',
     );
   }
 
   const requiredSuffixes = [
     'extension/package.json',
     'extension/dist/extension.cjs',
-    'extension/dist/extension.js',
-    'extension/dist/shader-lsp/server.js',
-    'extension/analyzers/UnityBrain.Analyzers.dll',
+    'extension/dist/shader-lsp/server.cjs',
     'extension/bin/daemon/UnityBrain.Daemon.dll',
     'extension/bin/daemon/UnityBrain.Daemon.runtimeconfig.json',
     'extension/resources/unity-api.json',
@@ -1020,7 +974,6 @@ ${manifestAssets}
 }
 
 function cmdBuildAll() {
-  cmdBuildAnalyzers();
   cmdBuildDaemon();
   cmdBuildExtension();
 }

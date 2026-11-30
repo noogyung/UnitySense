@@ -183,7 +183,7 @@ describe('Extension Release Regression Suite', () => {
       projectRoot: root,
       getCache: () => EMPTY_CACHE,
     });
-    const shaderLoc = defProvider.provideDefinition(doc, doc.positionAt(csCode.indexOf('/*S1*/')));
+    const shaderLoc = defProvider.provideDefinition(doc, doc.positionAt(csCode.indexOf('/*S1*/'))) as vscode.Location | undefined;
     expect(shaderLoc).toBeDefined();
     expect(path.resolve(shaderLoc!.uri.fsPath)).toBe(path.resolve(litShader));
 
@@ -388,8 +388,8 @@ describe('Extension Release Regression Suite', () => {
       const editsOut: Promise<vscode.WorkspaceEdit>[] = [];
       metaMgr.handleWillRenameFiles({
         files: [{ oldUri: vscode.Uri.file(insideFile), newUri: vscode.Uri.file(outsideDest) }],
-        waitUntil: (p) => editsOut.push(p),
-      });
+        waitUntil: (p: Thenable<vscode.WorkspaceEdit>) => editsOut.push(Promise.resolve(p)),
+      } as unknown as vscode.FileWillRenameEvent);
       expect(editsOut.length).toBe(1);
       await vscode.workspace.applyEdit(await editsOut[0]);
       expect(fs.existsSync(`${insideFile}.meta`)).toBe(false);

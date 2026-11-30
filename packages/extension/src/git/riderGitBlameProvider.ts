@@ -38,6 +38,16 @@ interface LegacyWordWrapBackup {
 }
 
 const LEGACY_WORD_WRAP_BACKUP_KEY = 'unitySense.gitBlame.wordWrapBackup.v1';
+const GIT_BLAME_TIMEOUT_MS = 10_000;
+const VISIBLE_RANGE_BUFFER_LINES = 50;
+const SAFE_CSS_COLOR_RE =
+  /^(?:#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)|transparent|none)$/i;
+
+function sanitizeCssColor(raw: string, fallback: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  return SAFE_CSS_COLOR_RE.test(trimmed) ? trimmed : fallback;
+}
 const VALID_AUTHOR_DISPLAYS = new Set<GitBlameAuthorDisplay>([
   'name',
   'email',
@@ -74,6 +84,15 @@ function runGitBlameWithStdin(
     };
 
     try {
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const finish = (val: string | null) => {
+        if (!settled) {
+          settled = true;
+          if (timeoutHandle) clearTimeout(timeoutHandle);
+          resolve(val);
+        }
+      };
+
       const child = spawn(
         gitBin,
         ['blame', '--porcelain', '--contents', '-', '--', baseName],
@@ -83,6 +102,14 @@ function runGitBlameWithStdin(
           stdio: ['pipe', 'pipe', 'ignore'],
         },
       );
+      timeoutHandle = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          // Ignore kill failure
+        }
+        finish(null);
+      }, GIT_BLAME_TIMEOUT_MS);
       const chunks: Buffer[] = [];
       let totalBytes = 0;
       const maxBytes = 16 * 1024 * 1024;
@@ -134,6 +161,7 @@ async function defaultGitBlameRunner(
       {
         cwd,
         maxBuffer: 16 * 1024 * 1024,
+        timeout: GIT_BLAME_TIMEOUT_MS,
         windowsHide: true,
       },
     );
@@ -144,31 +172,12 @@ async function defaultGitBlameRunner(
 }
 
 function buildWrapContinuationCss(
-  columnWidth: number,
-  hideAccentBar: boolean,
-  customBgColor: string,
-  customAccentColor: string,
+  _columnWidth: number,
+  _hideAccentBar: boolean,
+  _customBgColor: string,
+  _customAccentColor: string,
 ): string {
-  const spacerPad = '\u00a0'.repeat(columnWidth + 2);
-  const barGlyph = hideAccentBar ? '' : '▎';
-  const totalCh = columnWidth + (hideAccentBar ? 2 : 3);
-  const bg = customBgColor || 'rgba(148, 163, 184, 0.04)';
-  const barColor = customAccentColor && !hideAccentBar
-    ? customAccentColor
-    : 'rgba(148, 163, 184, 0.25)';
-
-  // Matches ONLY the first token span on soft-wrapped continuation rows (Visual Row 2+):
-  // - On Visual Row 1, preceding siblings (InjectedText blame column & firstCharMarker on col 0..1)
-  //   carry `ced-*` classes, so `:not([class*="ced-"] ~ &)` never matches Visual Row 1.
-  // - On Visual Row 2+, any leading `ws-faux-indent` span has no `ced-*` class, so the first wrapped
-  //   token span matches, shifts right by the exact blame column width, and pins an empty continuation
-  //   column box at `left: 0` of `<div class="view-line">`.
-  return [
-    'none;',
-    `&:not([class*="ced-"] ~ &) { margin-left: calc(${totalCh}ch + 12px); }`,
-    `&:not([class*="ced-"] ~ &)::before { content: "${spacerPad}${barGlyph}"; position: absolute; left: 0; top: 0; width: ${totalCh}ch; overflow: clip; white-space: pre; box-sizing: border-box; color: ${barColor}; background-color: ${bg}; font-style: normal; font-weight: normal; pointer-events: none; }`,
-    'border-spacing: 0',
-  ].join(' ');
+  return 'none';
 }
 
 export class RiderGitBlameProvider implements vscode.Disposable {
@@ -177,6 +186,8 @@ export class RiderGitBlameProvider implements vscode.Disposable {
   private readonly state?: vscode.Memento;
   private readonly editorAnnotateOverrides = new Map<string, boolean>();
   private readonly cache = new Map<string, CachedBlameEntry>();
+  private readonly pendingLoads = new Map<string, Promise<Map<number, GitBlameLineInfo> | null>>();
+  private readonly refreshGenerations = new Map<string, number>();
   private readonly changeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly gutterDecorationType: vscode.TextEditorDecorationType;
   private readonly heatStripDecorationType: vscode.TextEditorDecorationType;
@@ -226,7 +237,7 @@ export class RiderGitBlameProvider implements vscode.Disposable {
         this.clearChangeTimer(key);
         this.cache.delete(key);
         for (const editor of this.findVisibleEditors(key)) {
-          void this.refreshEditor(editor);
+          void this.refreshEditor(editor).catch(() => {});
         }
       }),
       vscode.workspace.onDidChangeTextDocument((e) => {
@@ -244,7 +255,7 @@ export class RiderGitBlameProvider implements vscode.Disposable {
             this.changeTimers.delete(key);
             this.cache.delete(key);
             for (const editor of this.findVisibleEditors(key)) {
-              void this.refreshEditor(editor);
+              void this.refreshEditor(editor).catch(() => {});
             }
           }, 300),
         );
@@ -254,20 +265,43 @@ export class RiderGitBlameProvider implements vscode.Disposable {
         this.clearChangeTimer(key);
         this.editorAnnotateOverrides.delete(key);
         this.cache.delete(key);
+        this.pendingLoads.delete(key);
+        this.refreshGenerations.delete(key);
       }),
       vscode.window.onDidChangeActiveTextEditor((editor) => {
         if (editor) {
-          void this.refreshEditor(editor);
+          void this.refreshEditor(editor).catch(() => {});
         }
       }),
       vscode.window.onDidChangeVisibleTextEditors((editors) => {
         for (const ed of editors) {
-          void this.refreshEditor(ed);
+          void this.refreshEditor(ed).catch(() => {});
         }
       }),
+      ...(typeof (
+        vscode.window as unknown as {
+          onDidChangeTextEditorVisibleRanges?: (
+            cb: (e: { textEditor: vscode.TextEditor }) => void,
+          ) => vscode.Disposable;
+        }
+      ).onDidChangeTextEditorVisibleRanges === 'function'
+        ? [
+            (
+              vscode.window as unknown as {
+                onDidChangeTextEditorVisibleRanges: (
+                  cb: (e: { textEditor: vscode.TextEditor }) => void,
+                ) => vscode.Disposable;
+              }
+            ).onDidChangeTextEditorVisibleRanges((event) => {
+              if (this.isAnnotated(event.textEditor.document.uri)) {
+                void this.refreshEditor(event.textEditor).catch(() => {});
+              }
+            }),
+          ]
+        : []),
       vscode.window.onDidChangeTextEditorSelection((event) => {
         if (this.isInlineCurrentLineEnabled()) {
-          void this.renderInlineCurrentLine(event.textEditor);
+          void this.renderInlineCurrentLine(event.textEditor).catch(() => {});
         }
       }),
       vscode.workspace.onDidChangeConfiguration((e) => {
@@ -276,12 +310,14 @@ export class RiderGitBlameProvider implements vscode.Disposable {
             this.editorAnnotateOverrides.clear();
           }
           this.ensureWrapContinuationDecorationType();
-          void this.refreshAllVisibleEditors();
+          void this.refreshAllVisibleEditors().catch(() => {});
         }
       }),
     );
 
-    void this.restoreLegacyWordWrapBackupIfPresent().then(() => this.refreshAllVisibleEditors());
+    void this.restoreLegacyWordWrapBackupIfPresent()
+      .then(() => this.refreshAllVisibleEditors())
+      .catch(() => {});
   }
 
   private async restoreLegacyWordWrapBackupIfPresent(): Promise<void> {
@@ -419,28 +455,28 @@ export class RiderGitBlameProvider implements vscode.Disposable {
     const raw = vscode.workspace
       .getConfiguration('unitySense')
       .get<string>('gitBlame.foregroundColor', '#CBD5E1');
-    return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : '#CBD5E1';
+    return typeof raw === 'string' ? sanitizeCssColor(raw, '#CBD5E1') : '#CBD5E1';
   }
 
   public getUncommittedForegroundColor(): string {
     const raw = vscode.workspace
       .getConfiguration('unitySense')
       .get<string>('gitBlame.uncommittedForegroundColor', '#E5C07B');
-    return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : '#E5C07B';
+    return typeof raw === 'string' ? sanitizeCssColor(raw, '#E5C07B') : '#E5C07B';
   }
 
   public getCustomBackgroundColor(): string {
     const raw = vscode.workspace
       .getConfiguration('unitySense')
       .get<string>('gitBlame.backgroundColor', '');
-    return typeof raw === 'string' ? raw.trim() : '';
+    return typeof raw === 'string' ? sanitizeCssColor(raw, '') : '';
   }
 
   public getCustomAccentBarColor(): string {
     const raw = vscode.workspace
       .getConfiguration('unitySense')
       .get<string>('gitBlame.accentBarColor', '');
-    return typeof raw === 'string' ? raw.trim() : '';
+    return typeof raw === 'string' ? sanitizeCssColor(raw, '') : '';
   }
 
   public getInlineFormat(): string {
@@ -454,8 +490,8 @@ export class RiderGitBlameProvider implements vscode.Disposable {
     const raw = vscode.workspace
       .getConfiguration('unitySense')
       .get<string>('gitBlame.inlineForegroundColor', 'rgba(148, 163, 184, 0.65)');
-    return typeof raw === 'string' && raw.trim().length > 0
-      ? raw.trim()
+    return typeof raw === 'string'
+      ? sanitizeCssColor(raw, 'rgba(148, 163, 184, 0.65)')
       : 'rgba(148, 163, 184, 0.65)';
   }
 
@@ -544,6 +580,8 @@ export class RiderGitBlameProvider implements vscode.Disposable {
   public async refreshEditor(editor: vscode.TextEditor): Promise<void> {
     if (this.disposed) return;
     const key = editor.document.uri.toString();
+    const gen = (this.refreshGenerations.get(key) ?? 0) + 1;
+    this.refreshGenerations.set(key, gen);
 
     if (!this.isFeatureEnabled()) {
       this.editorAnnotateOverrides.delete(key);
@@ -561,20 +599,23 @@ export class RiderGitBlameProvider implements vscode.Disposable {
     }
 
     const blameMap = await this.loadBlameMap(editor.document);
+    if (this.disposed || this.refreshGenerations.get(key) !== gen) {
+      return;
+    }
     if (!blameMap || blameMap.size === 0) {
       this.clearGutterDecorations(editor);
       editor.setDecorations?.(this.inlineDecorationType, []);
       return;
     }
 
-    if (wantGutter) {
+    if (wantGutter && this.isAnnotated(editor.document.uri)) {
       this.ensureWrapContinuationDecorationType();
       this.applyGutterDecorations(editor, blameMap);
     } else {
       this.clearGutterDecorations(editor);
     }
 
-    if (wantInline) {
+    if (wantInline && this.isInlineCurrentLineEnabled()) {
       this.applyInlineCurrentLine(editor, blameMap);
     } else {
       editor.setDecorations?.(this.inlineDecorationType, []);
@@ -587,8 +628,14 @@ export class RiderGitBlameProvider implements vscode.Disposable {
       editor.setDecorations?.(this.inlineDecorationType, []);
       return;
     }
+    const key = editor.document.uri.toString();
+    const gen = (this.refreshGenerations.get(key) ?? 0) + 1;
+    this.refreshGenerations.set(key, gen);
 
     const blameMap = await this.loadBlameMap(editor.document);
+    if (this.disposed || this.refreshGenerations.get(key) !== gen || !this.isInlineCurrentLineEnabled()) {
+      return;
+    }
     if (!blameMap || blameMap.size === 0) {
       editor.setDecorations?.(this.inlineDecorationType, []);
       return;
@@ -661,9 +708,22 @@ export class RiderGitBlameProvider implements vscode.Disposable {
     const firstCharRanges: vscode.Range[] = [];
     const wrapContinuationRanges: vscode.Range[] = [];
 
-    for (let lineIdx = 0; lineIdx < editor.document.lineCount; lineIdx++) {
-      const info = blameMap.get(lineIdx + 1);
-      if (!info) continue;
+    const visibleRanges = Array.isArray(editor.visibleRanges) ? editor.visibleRanges : [];
+    const lineRanges: Array<{ start: number; end: number }> =
+      visibleRanges.length > 0
+        ? visibleRanges.map((vr) => ({
+            start: Math.max(0, vr.start.line - VISIBLE_RANGE_BUFFER_LINES),
+            end: Math.min(editor.document.lineCount - 1, vr.end.line + VISIBLE_RANGE_BUFFER_LINES),
+          }))
+        : [{ start: 0, end: editor.document.lineCount - 1 }];
+
+    const visitedLines = new Set<number>();
+    for (const span of lineRanges) {
+      for (let lineIdx = span.start; lineIdx <= span.end; lineIdx++) {
+        if (visitedLines.has(lineIdx)) continue;
+        visitedLines.add(lineIdx);
+        const info = blameMap.get(lineIdx + 1);
+        if (!info) continue;
 
       const text = formatBlameGutterColumnText(info, {
         dateFormat,
@@ -726,6 +786,7 @@ export class RiderGitBlameProvider implements vscode.Disposable {
         firstCharRanges.push(new vscode.Range(lineIdx, 0, lineIdx, 1));
         wrapContinuationRanges.push(new vscode.Range(lineIdx, 1, lineIdx, lineLen));
       }
+      }
     }
 
     editor.setDecorations?.(this.gutterDecorationType, columnDecorations);
@@ -767,7 +828,7 @@ export class RiderGitBlameProvider implements vscode.Disposable {
     const filePath = doc.uri.fsPath;
     let mtimeMs = 0;
     try {
-      mtimeMs = fs.statSync(filePath).mtimeMs;
+      mtimeMs = (await fs.promises.stat(filePath)).mtimeMs;
     } catch {
       return null;
     }
@@ -785,19 +846,32 @@ export class RiderGitBlameProvider implements vscode.Disposable {
       return cached.linesByNumber;
     }
 
-    const output = await this.runner(filePath, isDirty ? doc.getText() : undefined);
-    if (!output) {
-      return null;
+    const inFlightKey = `${key}|${mtimeMs}|${isDirty ? docVersion : 'clean'}`;
+    const existingLoad = this.pendingLoads.get(inFlightKey);
+    if (existingLoad) {
+      return existingLoad;
     }
 
-    const parsed = parseGitBlamePorcelain(output);
-    const linesByNumber = new Map<number, GitBlameLineInfo>();
-    for (const item of parsed) {
-      linesByNumber.set(item.lineNumber, item);
-    }
+    const loadPromise = (async (): Promise<Map<number, GitBlameLineInfo> | null> => {
+      const output = await this.runner(filePath, isDirty ? doc.getText() : undefined);
+      if (!output) {
+        return null;
+      }
 
-    this.cache.set(key, { mtimeMs, docVersion, isDirty, linesByNumber });
-    return linesByNumber;
+      const parsed = parseGitBlamePorcelain(output);
+      const linesByNumber = new Map<number, GitBlameLineInfo>();
+      for (const item of parsed) {
+        linesByNumber.set(item.lineNumber, item);
+      }
+
+      this.cache.set(key, { mtimeMs, docVersion, isDirty, linesByNumber });
+      return linesByNumber;
+    })().finally(() => {
+      this.pendingLoads.delete(inFlightKey);
+    });
+
+    this.pendingLoads.set(inFlightKey, loadPromise);
+    return loadPromise;
   }
 
   private findVisibleEditors(uriKey: string): vscode.TextEditor[] {

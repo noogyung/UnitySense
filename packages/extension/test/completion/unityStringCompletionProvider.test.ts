@@ -279,20 +279,20 @@ describe('UnityStringCompletionProvider', () => {
         return doc.positionAt(before.length);
       };
 
-      const coroLoc = defProvider.provideDefinition(doc, posOf('/*C1*/'));
+      const coroLoc = defProvider.provideDefinition(doc, posOf('/*C1*/')) as vscode.Location | undefined;
       expect(coroLoc?.range.start.line).toBe(9);
 
-      const sceneLoc = defProvider.provideDefinition(doc, posOf('/*C2*/'));
+      const sceneLoc = defProvider.provideDefinition(doc, posOf('/*C2*/')) as vscode.Location | undefined;
       expect(path.resolve(sceneLoc!.uri.fsPath)).toBe(path.resolve(scenePath));
 
-      const shaderLoc = defProvider.provideDefinition(doc, posOf('/*C3*/'));
+      const shaderLoc = defProvider.provideDefinition(doc, posOf('/*C3*/')) as vscode.Location | undefined;
       expect(path.resolve(shaderLoc!.uri.fsPath)).toBe(path.resolve(shaderPath));
       expect(shaderLoc!.range.start.line).toBe(1);
 
-      const resLoc = defProvider.provideDefinition(doc, posOf('/*C4*/'));
+      const resLoc = defProvider.provideDefinition(doc, posOf('/*C4*/')) as vscode.Location | undefined;
       expect(path.resolve(resLoc!.uri.fsPath)).toBe(path.resolve(resPath));
 
-      const uiLoc = defProvider.provideDefinition(doc, posOf('/*C5*/'));
+      const uiLoc = defProvider.provideDefinition(doc, posOf('/*C5*/')) as vscode.Location | undefined;
       expect(path.resolve(uiLoc!.uri.fsPath)).toBe(path.resolve(uxmlPath));
       expect(uiLoc!.range.start.line).toBe(1);
     } finally {
@@ -413,7 +413,7 @@ describe('UnityStringCompletionProvider', () => {
 
       // 4. Ctrl+Click / Hover path (`provideDefinition` when Unity is live): pure local Location, zero UDP or String.cs side effects
       const udpCallsBeforeHover = udpCalls;
-      const ctrlClickLoc = defProvider.provideDefinition(csDoc, sceneStrPos);
+      const ctrlClickLoc = defProvider.provideDefinition(csDoc, sceneStrPos) as vscode.Location | undefined;
       expect(ctrlClickLoc).toBeDefined();
       expect(path.resolve(ctrlClickLoc!.uri.fsPath)).toBe(path.resolve(scenePath));
       expect(udpCalls).toBe(udpCallsBeforeHover);
@@ -548,42 +548,42 @@ describe('UnityStringCompletionProvider', () => {
         return doc.positionAt(before.length);
       };
 
-      const p1 = defProvider.provideDefinition(doc, posOf('/*P1*/'));
+      const p1 = defProvider.provideDefinition(doc, posOf('/*P1*/')) as vscode.Location | undefined;
       expect(path.resolve(p1!.uri.fsPath)).toBe(path.resolve(shaderPath));
       expect(p1!.range.start.line).toBe(4);
 
-      const p2 = defProvider.provideDefinition(doc, posOf('/*P2*/'));
+      const p2 = defProvider.provideDefinition(doc, posOf('/*P2*/')) as vscode.Location | undefined;
       expect(path.resolve(p2!.uri.fsPath)).toBe(path.resolve(shaderPath));
       expect(p2!.range.start.line).toBe(5);
 
-      const p3 = defProvider.provideDefinition(doc, posOf('/*P3*/'));
+      const p3 = defProvider.provideDefinition(doc, posOf('/*P3*/')) as vscode.Location | undefined;
       expect(path.resolve(p3!.uri.fsPath)).toBe(path.resolve(shaderPath));
       expect(p3!.range.start.line).toBe(5);
 
-      const p4 = defProvider.provideDefinition(doc, posOf('/*P4*/'));
+      const p4 = defProvider.provideDefinition(doc, posOf('/*P4*/')) as vscode.Location | undefined;
       expect(path.resolve(p4!.uri.fsPath)).toBe(path.resolve(shaderPath));
       expect(p4!.range.start.line).toBe(6);
 
-      const i1 = defProvider.provideDefinition(doc, posOf('/*I1*/'));
+      const i1 = defProvider.provideDefinition(doc, posOf('/*I1*/')) as vscode.Location | undefined;
       expect(path.resolve(i1!.uri.fsPath)).toBe(path.resolve(inputPath));
 
-      const i2 = defProvider.provideDefinition(doc, posOf('/*I2*/'));
+      const i2 = defProvider.provideDefinition(doc, posOf('/*I2*/')) as vscode.Location | undefined;
       expect(path.resolve(i2!.uri.fsPath)).toBe(path.resolve(inputPath));
 
-      const i3 = defProvider.provideDefinition(doc, posOf('/*I3*/'));
+      const i3 = defProvider.provideDefinition(doc, posOf('/*I3*/')) as vscode.Location | undefined;
       expect(path.resolve(i3!.uri.fsPath)).toBe(path.resolve(inputPath));
       expect(i1!.range.start.line).toBe(i3!.range.start.line);
       expect(i2!.range.start.line < i1!.range.start.line).toBe(true);
 
-      const a1 = defProvider.provideDefinition(doc, posOf('/*A1*/'));
+      const a1 = defProvider.provideDefinition(doc, posOf('/*A1*/')) as vscode.Location | undefined;
       expect(path.resolve(a1!.uri.fsPath)).toBe(path.resolve(controllerPath));
       expect(a1!.range.start.line).toBe(8);
 
-      const a2 = defProvider.provideDefinition(doc, posOf('/*A2*/'));
+      const a2 = defProvider.provideDefinition(doc, posOf('/*A2*/')) as vscode.Location | undefined;
       expect(path.resolve(a2!.uri.fsPath)).toBe(path.resolve(controllerPath));
       expect(a2!.range.start.line).toBe(6);
 
-      const a3 = defProvider.provideDefinition(doc, posOf('/*A3*/'));
+      const a3 = defProvider.provideDefinition(doc, posOf('/*A3*/')) as vscode.Location | undefined;
       expect(path.resolve(a3!.uri.fsPath)).toBe(path.resolve(controllerPath));
       expect(a3!.range.start.line).toBe(8);
 
@@ -610,7 +610,7 @@ describe('UnityStringCompletionProvider', () => {
         targetPath: controllerPath,
         label: 'Player.controller (Attack)',
       });
-      const liveHoverCtrlLoc = defProvider.provideDefinition(doc, posOf('/*A1*/'));
+      const liveHoverCtrlLoc = defProvider.provideDefinition(doc, posOf('/*A1*/')) as vscode.Location | undefined;
       expect(path.resolve(liveHoverCtrlLoc!.uri.fsPath)).toBe(path.resolve(controllerPath));
       expect(udpCalls).toBe(0);
       expect(mockUnityUdpOk).toBe(true);

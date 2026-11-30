@@ -95,7 +95,7 @@ public class TriggerZone : MonoBehaviour
     vscode.window.activeTextEditor = {
       document: doc,
       selection: new vscode.Selection(new vscode.Position(3, 0), new vscode.Position(3, 0)),
-    };
+    } as unknown as vscode.TextEditor;
 
     const provider = new UnityEventCompletionProvider();
     const disp = registerGenerateEventFunctionsCommand(provider);
@@ -331,7 +331,7 @@ public class AsyncCmdHero : MonoBehaviour
     vscode.window.activeTextEditor = {
       document: cmdDoc,
       selection: new vscode.Selection(new vscode.Position(2, 4), new vscode.Position(2, 4)),
-    };
+    } as unknown as vscode.TextEditor;
     const cmdDisp = registerGenerateEventFunctionsCommand(provider);
     const createdCount = await vscode.commands.executeCommand<number>(
       'unitySense.generateEventFunctions',

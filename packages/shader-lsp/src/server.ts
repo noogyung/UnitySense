@@ -6,13 +6,13 @@ import {
   DiagnosticSeverity,
   ProposedFeatures,
   SymbolKind,
-  TextDocument,
   TextDocuments,
   TextDocumentSyncKind,
   type Connection,
   type Diagnostic,
   type InitializeParams,
-} from 'vscode-languageserver';
+} from 'vscode-languageserver/node.js';
+import { TextDocument } from 'vscode-languageserver-textdocument';
 import type { ShaderSymbolIndex, UnityProjectContext } from '../../extension/src/contracts/index.ts';
 import { IncludeDependencyGraph } from './indexer/hlslIncludeGraph.ts';
 import { ShaderDefinitionProvider } from './providers/definitionProvider.ts';
@@ -193,7 +193,7 @@ export function createShaderLanguageServer(
     }
     const parsed = graph.getOrParseFile(params.textDocument.uri);
     if (!parsed) return [];
-    const kindMap: Record<string, number> = {
+    const kindMap: Record<string, SymbolKind> = {
       function: SymbolKind.Function,
       struct: SymbolKind.Struct,
       field: SymbolKind.Field,
@@ -248,10 +248,19 @@ export function createShaderLanguageServer(
   };
 }
 
-const isMainEntry =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+function isRunningAsMainEntry(): boolean {
+  if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {
+    return true;
+  }
+  if (!process.argv[1] || !import.meta.url) return false;
+  const argvPath = path.resolve(process.argv[1]);
+  const selfPath = path.resolve(fileURLToPath(import.meta.url));
+  return process.platform === 'win32'
+    ? argvPath.toLowerCase() === selfPath.toLowerCase()
+    : argvPath === selfPath;
+}
 
-if (isMainEntry) {
+if (isRunningAsMainEntry()) {
   const conn = createConnection(ProposedFeatures.all);
   createShaderLanguageServer(conn);
 }

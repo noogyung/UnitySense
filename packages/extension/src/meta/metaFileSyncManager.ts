@@ -9,6 +9,28 @@ export interface MetaFileSyncOptions {
   projectRoot: string;
 }
 
+const SAFE_CREATE_META_EXTENSIONS = new Set([
+  '.cs',
+  '.shader',
+  '.urtshader',
+  '.hlsl',
+  '.hlsli',
+  '.cginc',
+  '.cg',
+  '.compute',
+  '.hlslinc',
+  '.raytrace',
+  '.fx',
+  '.fxh',
+  '.asmdef',
+  '.asmref',
+  '.uxml',
+  '.uss',
+  '.txt',
+  '.json',
+  '.md',
+]);
+
 export class MetaFileSyncManager implements vscode.Disposable {
   private readonly projectRoot: string;
   private readonly disposables: vscode.Disposable[] = [];
@@ -20,8 +42,8 @@ export class MetaFileSyncManager implements vscode.Disposable {
       vscode.workspace.onWillRenameFiles((e) => this.handleWillRenameFiles(e)),
       vscode.workspace.onWillDeleteFiles((e) => this.handleWillDeleteFiles(e)),
       vscode.workspace.onDidCreateFiles((e) => {
-        // Yield briefly (600ms when Unity Editor is running, 150ms otherwise) so Unity's importer can emit `.meta` first
-        const delayMs = isUnityEditorRunning(this.projectRoot) ? 600 : 150;
+        // Yield (2500ms when Unity Editor is running, 150ms otherwise) so Unity's importer can emit `.meta` first
+        const delayMs = isUnityEditorRunning(this.projectRoot) ? 2500 : 150;
         const timer = setTimeout(() => {
           this.pendingCreateTimers.delete(timer);
           void this.handleDidCreateFiles(e.files).catch(() => {});
@@ -117,7 +139,6 @@ export class MetaFileSyncManager implements vscode.Disposable {
         // Quadrant 2: Assets/Packages -> Outside (delete orphan .meta)
         edit.deleteFile(vscode.Uri.file(oldMetaPath), {
           ignoreIfNotExists: true,
-          useTrash: true,
         });
       } else {
         // Quadrant 3: Outside -> Assets/Packages with pre-existing peer .meta
@@ -217,7 +238,6 @@ export class MetaFileSyncManager implements vscode.Disposable {
       if (fs.existsSync(metaPath)) {
         edit.deleteFile(vscode.Uri.file(metaPath), {
           ignoreIfNotExists: true,
-          useTrash: true,
         });
       }
     }
@@ -250,17 +270,23 @@ export class MetaFileSyncManager implements vscode.Disposable {
         continue;
       }
 
+      if (!isDirectory) {
+        const ext = path.extname(uri.fsPath).toLowerCase();
+        if (!SAFE_CREATE_META_EXTENSIONS.has(ext)) {
+          // Complex binary/serialized assets (.fbx, .mat, .prefab, .unity, .png, .wav, .dll, etc.)
+          // must have their importer .meta authored by Unity Editor to avoid DefaultImporter/GUID mismatch.
+          continue;
+        }
+      }
+
       const guid = MetaFileSyncManager.generateUnityGuid();
       const content = MetaFileSyncManager.buildMetaContent(uri.fsPath, guid, isDirectory);
 
       try {
         await fs.promises.writeFile(metaPath, content, { encoding: 'utf8', flag: 'wx' });
         createdMetaPaths.push(metaPath);
-      } catch (err) {
-        const nodeErr = err as NodeJS.ErrnoException;
-        if (nodeErr.code !== 'EEXIST') {
-          throw err;
-        }
+      } catch {
+        // Ignore EEXIST or transient FS lock errors without aborting remaining files in batch
       }
     }
 

@@ -3,11 +3,11 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as vscode from 'vscode';
+import { createMessageConnection } from 'vscode-jsonrpc';
 import {
-  createMessageConnection,
   StreamMessageReader,
   StreamMessageWriter,
-} from 'vscode-jsonrpc';
+} from 'vscode-jsonrpc/node.js';
 import {
   parseCSharpDeclarations,
   registerShowAssetUsagesCommand,

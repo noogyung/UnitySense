@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -36,47 +36,63 @@ afterEach(() => {
 describe('Built Release Artifact End-to-End Verification', () => {
   it('loads and actually activates/deactivates built packages/extension/dist/extension.cjs end-to-end', async () => {
     const cjsEntry = path.join(EXT_ROOT, 'dist', 'extension.cjs');
-    const jsEntry = path.join(EXT_ROOT, 'dist', 'extension.js');
-    const lspEntry = path.join(EXT_ROOT, 'dist', 'shader-lsp', 'server.js');
+    const cjsMap = path.join(EXT_ROOT, 'dist', 'extension.cjs.map');
+    const lspEntry = path.join(EXT_ROOT, 'dist', 'shader-lsp', 'server.cjs');
     expect(fs.existsSync(cjsEntry)).toBe(true);
-    expect(fs.existsSync(jsEntry)).toBe(true);
+    expect(fs.existsSync(cjsMap)).toBe(true);
     expect(fs.existsSync(lspEntry)).toBe(true);
 
-    // Ensure Node built-in imports were NOT stripped by rewriteVscodeImportsSync
-    const builtExtJs = fs.readFileSync(jsEntry, 'utf8');
-    expect(builtExtJs).toContain("from 'node:fs'");
-    expect(builtExtJs).toContain("from 'node:path'");
+    // Ensure Node built-in imports and external 'vscode' were preserved cleanly by esbuild
+    const builtExtCjs = fs.readFileSync(cjsEntry, 'utf8');
+    expect(builtExtCjs).toContain('require("node:fs")');
+    expect(builtExtCjs).toContain('require("vscode")');
 
-    const req = createRequire(import.meta.url);
-    const extMod = req(cjsEntry) as {
-      activate: (ctx: unknown, opts: unknown) => Promise<{
-        context: { editorVersion: string; projectRoot: string };
-        dispose: () => void;
-      } | undefined>;
-      deactivate: () => Promise<void> | void;
+    const shimVscodePath = path.join(REPO_ROOT, 'tools', 'test-shims', 'vscode', 'index.mjs');
+    const modInternals = Module as unknown as {
+      _resolveFilename: (request: string, parent: unknown, isMain: boolean, options: unknown) => string;
     };
-    expect(typeof extMod.activate).toBe('function');
-    expect(typeof extMod.deactivate).toBe('function');
+    const origResolve = modInternals._resolveFilename;
+    modInternals._resolveFilename = function (request, parent, isMain, options) {
+      if (request === 'vscode') {
+        return shimVscodePath;
+      }
+      return origResolve.call(this, request, parent, isMain, options);
+    };
 
-    const root = createTempUnityFixture();
-    const subscriptions: Array<{ dispose: () => void }> = [];
-    const api = await extMod.activate(
-      { extensionPath: EXT_ROOT, subscriptions },
-      {
-        workspaceRoot: root,
-        enableWatchers: false,
-        daemonTransportFactory: () => ({
-          sendRequest: async <T>() => ({ locations: [], fields: [], state: 'ready', indexedAssets: 0, indexedMetas: 0, lastBuildMs: 0 }) as T,
-          dispose: () => {},
-        }),
-      },
-    );
-    expect(api).toBeDefined();
-    expect(api!.context.editorVersion).toBe('6000.0.23f1');
-    for (const s of subscriptions) {
-      s.dispose();
+    try {
+      const req = createRequire(import.meta.url);
+      const extMod = req(cjsEntry) as {
+        activate: (ctx: unknown, opts: unknown) => Promise<{
+          context: { editorVersion: string; projectRoot: string };
+          dispose: () => void;
+        } | undefined>;
+        deactivate: () => Promise<void> | void;
+      };
+      expect(typeof extMod.activate).toBe('function');
+      expect(typeof extMod.deactivate).toBe('function');
+
+      const root = createTempUnityFixture();
+      const subscriptions: Array<{ dispose: () => void }> = [];
+      const api = await extMod.activate(
+        { extensionPath: EXT_ROOT, subscriptions },
+        {
+          workspaceRoot: root,
+          enableWatchers: false,
+          daemonTransportFactory: () => ({
+            sendRequest: async <T>() => ({ locations: [], fields: [], state: 'ready', indexedAssets: 0, indexedMetas: 0, lastBuildMs: 0 }) as T,
+            dispose: () => {},
+          }),
+        },
+      );
+      expect(api).toBeDefined();
+      expect(api!.context.editorVersion).toBe('6000.0.23f1');
+      for (const s of subscriptions) {
+        s.dispose();
+      }
+      await extMod.deactivate();
+    } finally {
+      modInternals._resolveFilename = origResolve;
     }
-    await extMod.deactivate();
   });
 
   it('spawns real built UnityBrain.Daemon.dll and handles live stdio JSON-RPC index/status, index/rebuild, and shutdown', async () => {

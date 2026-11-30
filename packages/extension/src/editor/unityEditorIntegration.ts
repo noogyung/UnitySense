@@ -301,12 +301,65 @@ export function generateUnityLaunchConfig(projectRoot: string): {
     (c) => c.name === configName || (c.type === 'vstuc' && c.request === 'attach'),
   );
   if (existingIdx >= 0) {
-    parsed.configurations![existingIdx] = unityConfig;
+    parsed.configurations![existingIdx] = {
+      ...parsed.configurations![existingIdx],
+      ...unityConfig,
+    };
   } else {
     parsed.configurations!.push(unityConfig);
   }
 
-  fs.writeFileSync(launchPath, JSON.stringify(parsed, null, 2) + '\n', 'utf8');
+  let outputText: string | null = null;
+  if (existed && existingIdx < 0) {
+    // Preserve user comments/formatting in existing JSONC launch.json when appending a new config
+    const rawText = fs.readFileSync(launchPath, 'utf8').replace(/^\uFEFF/, '');
+    const arrMatch = /"configurations"\s*:\s*\[/.exec(rawText);
+    if (arrMatch) {
+      let depth = 0;
+      let inStr = false;
+      let esc = false;
+      let closeBracketIdx = -1;
+      for (let i = arrMatch.index + arrMatch[0].length - 1; i < rawText.length; i++) {
+        const ch = rawText[i];
+        if (esc) {
+          esc = false;
+          continue;
+        }
+        if (inStr) {
+          if (ch === '\\') esc = true;
+          else if (ch === '"') inStr = false;
+          continue;
+        }
+        if (ch === '"') {
+          inStr = true;
+        } else if (ch === '[') {
+          depth++;
+        } else if (ch === ']') {
+          depth--;
+          if (depth === 0) {
+            closeBracketIdx = i;
+            break;
+          }
+        }
+      }
+      if (closeBracketIdx !== -1) {
+        const innerBefore = rawText.slice(arrMatch.index + arrMatch[0].length, closeBracketIdx);
+        const innerWithoutComments = stripJsoncCommentsAndTrailingCommas(innerBefore).trim();
+        const hasItems = innerWithoutComments.length > 0;
+        const needsComma =
+          hasItems && !/,\s*$/.test(innerBefore.replace(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, ''));
+        const entryJson = JSON.stringify(unityConfig, null, 2)
+          .split('\n')
+          .map((l) => `    ${l}`)
+          .join('\n');
+        const prefix = rawText.slice(0, closeBracketIdx);
+        const suffix = rawText.slice(closeBracketIdx);
+        outputText = `${prefix}${needsComma ? ',' : ''}\n${entryJson}\n  ${suffix}`;
+      }
+    }
+  }
+
+  fs.writeFileSync(launchPath, outputText ?? JSON.stringify(parsed, null, 2) + '\n', 'utf8');
   return { filePath: launchPath, created: !existed, editorInfo };
 }
 

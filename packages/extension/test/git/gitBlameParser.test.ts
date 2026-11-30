@@ -29,6 +29,7 @@ const TEST_OUTPUT_ROOT = path.join(REPO_ROOT, 'test-output');
 function createMockMemento(): vscode.Memento {
   const store = new Map<string, unknown>();
   return {
+    keys: () => Array.from(store.keys()),
     get<T>(key: string, defaultValue?: T): T {
       return (store.has(key) ? store.get(key) : defaultValue) as T;
     },
@@ -180,13 +181,13 @@ describe('RiderGitBlameProvider', () => {
       const uri = vscode.Uri.file(filePath);
       const doc = vscode.__mock.createTextDocument(uri, content, 'markdown');
       const appliedDecorations = new Map<string, readonly unknown[]>();
-      const editor: vscode.TextEditor = {
+      const editor = {
         document: doc,
         selection: new vscode.Selection(new vscode.Position(2, 0), new vscode.Position(2, 0)),
-        setDecorations: (type, ranges) => {
+        setDecorations: (type: vscode.TextEditorDecorationType, ranges: readonly vscode.Range[] | readonly vscode.DecorationOptions[]) => {
           appliedDecorations.set(type.key, ranges);
         },
-      };
+      } as unknown as vscode.TextEditor;
       vscode.window.activeTextEditor = editor;
 
       let lastUnsavedArg: string | undefined;
@@ -320,13 +321,13 @@ describe('RiderGitBlameProvider', () => {
     const uri = vscode.Uri.file(playbookPath);
     const doc = vscode.__mock.createTextDocument(uri, content, 'markdown');
     const appliedDecorations = new Map<string, readonly vscode.DecorationOptions[]>();
-    const editor: vscode.TextEditor = {
+    const editor = {
       document: doc,
       selection: new vscode.Selection(new vscode.Position(25, 0), new vscode.Position(25, 0)),
-      setDecorations: (type, ranges) => {
+      setDecorations: (type: vscode.TextEditorDecorationType, ranges: readonly vscode.Range[] | readonly vscode.DecorationOptions[]) => {
         appliedDecorations.set(type.key, ranges as readonly vscode.DecorationOptions[]);
       },
-    };
+    } as unknown as vscode.TextEditor;
     vscode.window.activeTextEditor = editor;
 
     const provider = new RiderGitBlameProvider();
@@ -355,11 +356,11 @@ describe('RiderGitBlameProvider', () => {
       vscode.__mock.configStore.set('unitySense.gitBlame.showGutterColumn', false);
       const uri = vscode.Uri.file(filePath);
       const doc = vscode.__mock.createTextDocument(uri, 'public class Untracked {}', 'csharp');
-      const editor: vscode.TextEditor = {
+      const editor = {
         document: doc,
         selection: new vscode.Selection(new vscode.Position(0, 0), new vscode.Position(0, 0)),
         setDecorations: () => {},
-      };
+      } as unknown as vscode.TextEditor;
       const provider = new RiderGitBlameProvider(async () => null);
       const result = await provider.toggleForEditor(editor);
       assert.equal(result, false);

@@ -39,7 +39,7 @@ function createMockExtensionContext(extensionPath: string): vscode.ExtensionCont
     storageUri: vscode.Uri.file(storageDir),
     extensionMode: vscode.ExtensionMode.Test,
     asAbsolutePath: (rel: string) => path.resolve(extensionPath, rel),
-  };
+  } as unknown as vscode.ExtensionContext;
 }
 
 afterEach(() => {
@@ -67,7 +67,7 @@ describe('UnitySense Extension End-to-End Integration Suite', () => {
     fs.rmSync(path.join(sampleRoot, 'Directory.Build.props'), { force: true });
     tempDirs.push(workDir);
 
-    vscode.workspace.workspaceFolders = [
+    (vscode.workspace as { workspaceFolders?: readonly vscode.WorkspaceFolder[] }).workspaceFolders = [
       { uri: vscode.Uri.file(sampleRoot), name: 'SampleUnityProject', index: 0 },
     ];
 
@@ -126,7 +126,7 @@ describe('UnitySense Extension End-to-End Integration Suite', () => {
       'unity-shaderlab',
     );
 
-    const defEntry = vscode.__mock.registeredProviders.find((p) => p.type === 'definition');
+    const defEntry = vscode.__mock.registeredProviders.find((p: { type: string }) => p.type === 'definition');
     expect(defEntry).toBeDefined();
     const defProvider = defEntry!.provider as {
       provideDefinition: (doc: vscode.TextDocument, pos: vscode.Position) => vscode.Location[];

@@ -162,6 +162,20 @@
       }
     ],
     "menus": {
+      "commandPalette": [
+        { "command": "unitySense.generateEventFunctions", "when": "unitySense.isUnityProject" },
+        { "command": "unitySense.switchShaderKeywords", "when": "unitySense.isUnityProject" },
+        { "command": "unitySense.toggleShaderKeyword", "when": "unitySense.isUnityProject" },
+        { "command": "unitySense.testCurrentShader", "when": "unitySense.isUnityProject" },
+        { "command": "unitySense.showAssetUsages", "when": "unitySense.isUnityProject" },
+        { "command": "unitySense.rebuildAssetIndex", "when": "unitySense.isUnityProject" },
+        { "command": "unitySense.cleanOrphanMetaFiles", "when": "unitySense.isUnityProject" },
+        { "command": "unitySense.generateDebugConfig", "when": "unitySense.isUnityProject" },
+        { "command": "unitySense.openUnityEditorLog", "when": "unitySense.isUnityProject" },
+        { "command": "unitySense.csharpGoToDefinition", "when": "unitySense.isUnityProject" },
+        { "command": "unitySense.shaderGoToDefinition", "when": "unitySense.isUnityProject" },
+        { "command": "unitySense.refreshShaderExplorer", "when": "unitySense.isUnityProject" }
+      ],
       "editor/context": [
         {
           "command": "unitySense.autoIndentDocument",

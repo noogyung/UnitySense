@@ -5,7 +5,7 @@ export declare function beforeEach(fn: () => void | Promise<void>): void;
 export declare function afterEach(fn: () => void | Promise<void>): void;
 export declare function beforeAll(fn: () => void | Promise<void>): void;
 export declare function afterAll(fn: () => void | Promise<void>): void;
-export declare function expect(actual: unknown): any;
+export declare function expect(actual: unknown, message?: string): any;
 export declare const vi: {
   fn: <T extends (...args: any[]) => any>(impl?: T) => any;
 };

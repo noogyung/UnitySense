@@ -137,6 +137,7 @@ const SHADER_SELECTOR: vscode.DocumentSelector = [
 const CSHARP_SELECTOR: vscode.DocumentSelector = [{ language: 'csharp' }];
 
 let activeApi: UnitySenseExtensionApi | undefined;
+let fallbackDispose: (() => void) | undefined;
 
 function setUnityProjectContextKey(enabled: boolean): void {
   if (typeof vscode.commands.executeCommand === 'function') {
@@ -144,11 +145,17 @@ function setUnityProjectContextKey(enabled: boolean): void {
   }
 }
 
+function getModuleDir(): string {
+  if (typeof __dirname === 'string') return __dirname;
+  return import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd();
+}
+
 function loadUnityApiDatabase(extensionPath: string): UnityApiDatabase {
+  const here = getModuleDir();
   const candidates = [
     path.join(extensionPath, 'resources', 'unity-api.json'),
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'resources', 'unity-api.json'),
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'resources', 'unity-api.json'),
+    path.resolve(here, '..', 'resources', 'unity-api.json'),
+    path.resolve(here, '..', '..', 'resources', 'unity-api.json'),
   ];
   for (const candidate of candidates) {
     if (!fs.existsSync(candidate)) continue;
@@ -225,6 +232,15 @@ export async function activate(
       csharpInactiveDecorator,
     );
     context.subscriptions.push(...fallbackDisposables);
+    fallbackDispose = () => {
+      while (fallbackDisposables.length > 0) {
+        try {
+          fallbackDisposables.pop()?.dispose();
+        } catch {
+          // Ignore disposal errors
+        }
+      }
+    };
     return undefined;
   }
 
@@ -1392,4 +1408,6 @@ export async function activate(
 export function deactivate(): void {
   activeApi?.dispose();
   activeApi = undefined;
+  fallbackDispose?.();
+  fallbackDispose = undefined;
 }

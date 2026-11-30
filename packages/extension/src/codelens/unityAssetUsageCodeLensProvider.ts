@@ -6,10 +6,12 @@ import { PassThrough } from 'node:stream';
 import * as vscode from 'vscode';
 import {
   createMessageConnection,
-  StreamMessageReader,
-  StreamMessageWriter,
   type MessageConnection,
 } from 'vscode-jsonrpc';
+import {
+  StreamMessageReader,
+  StreamMessageWriter,
+} from 'vscode-jsonrpc/node.js';
 import type {
   AssetUsageLocation,
   DaemonIndexStatus,

@@ -8,6 +8,7 @@ import {
   openAssetInUnityEditor,
   readEditorInstance,
   resolveUnityEditorLogPath,
+  stripJsoncCommentsAndTrailingCommas,
 } from '../../src/editor/unityEditorIntegration.ts';
 import {
   collectUiToolkitElements,
@@ -473,7 +474,9 @@ describe('Unity Ecosystem Features (Asmdef, UI Toolkit, Editor Integration)', ()
 
     const res = generateUnityLaunchConfig(root);
     expect(res.aborted).toBeUndefined();
-    const updated = JSON.parse(fs.readFileSync(launchPath, 'utf8')) as {
+    const rawUpdated = fs.readFileSync(launchPath, 'utf8');
+    expect(rawUpdated).toContain('// User launch configuration with BOM');
+    const updated = JSON.parse(stripJsoncCommentsAndTrailingCommas(rawUpdated)) as {
       version: string;
       configurations: Array<{ name: string; type: string }>;
       compounds?: Array<{ name: string; configurations: string[] }>;
@@ -519,7 +522,7 @@ describe('Unity Ecosystem Features (Asmdef, UI Toolkit, Editor Integration)', ()
     ].join('\n');
     const ussDoc = vscode.__mock.createTextDocument(vscode.Uri.file(ussPath), ussSrc, 'uss');
     const ussProvider = new UnityUssCompletionProvider(() => [
-      { assetPath: path.join(root, 'Assets', 'UI', 'Main.uxml'), className: 'my-button' },
+      { assetPath: path.join(root, 'Assets', 'UI', 'Main.uxml'), className: 'my-button', line: 0 },
     ]);
 
     // Pseudo-state mid-word: `:hov|er`

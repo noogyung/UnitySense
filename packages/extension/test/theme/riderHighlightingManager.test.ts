@@ -13,6 +13,7 @@ import {
 function createMockMemento(): vscode.Memento {
   const store = new Map<string, unknown>();
   return {
+    keys: () => Array.from(store.keys()),
     get<T>(key: string, defaultValue?: T): T {
       return (store.has(key) ? store.get(key) : defaultValue) as T;
     },

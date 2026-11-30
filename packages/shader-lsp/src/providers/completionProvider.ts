@@ -722,7 +722,7 @@ export class ShaderCompletionProvider {
       if (prefix && !sym.name.toLowerCase().startsWith(prefix)) continue;
       seenLabels.add(sym.name);
 
-      const kindMap: Record<string, number> = {
+      const kindMap: Record<string, CompletionItemKind> = {
         function: CompletionItemKind.Function,
         struct: CompletionItemKind.Struct,
         macro: CompletionItemKind.Constant,

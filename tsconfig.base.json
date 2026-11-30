@@ -11,6 +11,10 @@
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "declaration": true,
-    "sourceMap": true
+    "sourceMap": true,
+    "baseUrl": ".",
+    "paths": {
+      "vitest": ["./tools/test-shims/vitest/index.d.ts"]
+    }
   }
 }

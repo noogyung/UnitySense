@@ -4,12 +4,9 @@ import { PassThrough } from 'node:stream';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  createMessageConnection,
-  StreamMessageReader,
-  StreamMessageWriter,
-} from 'vscode-jsonrpc';
-import { createConnection } from 'vscode-languageserver';
+import { createMessageConnection } from 'vscode-jsonrpc';
+import { StreamMessageReader, StreamMessageWriter } from 'vscode-jsonrpc/node.js';
+import { createConnection } from 'vscode-languageserver/node.js';
 import type { ShaderSymbolIndex, UnityProjectContext } from '../../extension/src/contracts/index.ts';
 import { IncludeDependencyGraph } from '../src/indexer/hlslIncludeGraph.ts';
 import { ShaderCompletionProvider } from '../src/providers/completionProvider.ts';
@@ -106,7 +103,12 @@ describe('ShaderCompletionProvider, ShaderHoverProvider, Server RPC & 50-file Be
       ctx.projectRoot,
     );
     expect(hoverRes).not.toBeNull();
-    const hoverMd = typeof hoverRes?.contents === 'string' ? hoverRes.contents : hoverRes?.contents.value;
+    const hoverMd =
+      typeof hoverRes?.contents === 'string'
+        ? hoverRes.contents
+        : hoverRes?.contents && !Array.isArray(hoverRes.contents) && 'value' in hoverRes.contents
+          ? hoverRes.contents.value
+          : '';
     expect(hoverMd).toContain('UniversalFragmentPBR');
     expect(hoverMd).toContain('Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl');
   });
@@ -115,7 +117,10 @@ describe('ShaderCompletionProvider, ShaderHoverProvider, Server RPC & 50-file Be
     const clientToServer = new PassThrough();
     const serverToClient = new PassThrough();
 
-    const serverConn = createConnection(clientToServer, serverToClient);
+    const serverConn = createConnection(
+      new StreamMessageReader(clientToServer),
+      new StreamMessageWriter(serverToClient),
+    );
     const serverHandle = createShaderLanguageServer(serverConn, createSampleContext());
 
     const clientConn = createMessageConnection(
@@ -128,47 +133,55 @@ describe('ShaderCompletionProvider, ShaderHoverProvider, Server RPC & 50-file Be
     });
     clientConn.listen();
 
-    await clientConn.sendRequest('initialize', {
-      processId: process.pid,
-      rootUri: pathToFileURL(SAMPLE_PROJECT).toString(),
-      initializationOptions: { unityContext: createSampleContext() },
-    });
+    try {
+      await clientConn.sendRequest('initialize', {
+        processId: process.pid,
+        rootUri: pathToFileURL(SAMPLE_PROJECT).toString(),
+        capabilities: {},
+        initializationOptions: { unityContext: createSampleContext() },
+      });
 
-    const shaderPath = path.join(SAMPLE_PROJECT, 'Assets', 'Shaders', 'TestLit.shader');
-    const shaderUri = pathToFileURL(shaderPath).toString();
-    const content = fs.readFileSync(shaderPath, 'utf8');
+      const shaderPath = path.join(SAMPLE_PROJECT, 'Assets', 'Shaders', 'TestLit.shader');
+      const shaderUri = pathToFileURL(shaderPath).toString();
+      const content = fs.readFileSync(shaderPath, 'utf8');
 
-    await clientConn.sendNotification('textDocument/didOpen', {
-      textDocument: { uri: shaderUri, languageId: 'shaderlab', version: 1, text: content },
-    });
+      await clientConn.sendNotification('textDocument/didOpen', {
+        textDocument: { uri: shaderUri, languageId: 'shaderlab', version: 1, text: content },
+      });
 
-    const indexRes = (await clientConn.sendRequest('unitySense/getShaderPropertyIndex')) as ShaderSymbolIndex;
-    expect(indexRes.schemaVersion).toBe(1);
-    expect(indexRes.shaderNames).toContain('UnityBrain/TestLit');
-    expect(indexRes.properties.some((p) => p.name === '_BaseMap')).toBe(true);
+      const indexRes = (await clientConn.sendRequest('unitySense/getShaderPropertyIndex')) as ShaderSymbolIndex;
+      expect(indexRes.schemaVersion).toBe(1);
+      expect(indexRes.shaderNames).toContain('UnityBrain/TestLit');
+      expect(indexRes.properties.some((p) => p.name === '_BaseMap')).toBe(true);
 
-    await clientConn.sendNotification('unitySense/setShaderKeywords', {
-      keywords: ['_MAIN_LIGHT_SHADOWS', '_ALPHATEST_ON'],
-    });
-    expect(serverHandle.getHoverProvider()?.getActiveKeywords().has('_ALPHATEST_ON')).toBe(true);
+      await clientConn.sendNotification('unitySense/setShaderKeywords', {
+        keywords: ['_MAIN_LIGHT_SHADOWS', '_ALPHATEST_ON'],
+      });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(serverHandle.getHoverProvider()?.getActiveKeywords().has('_ALPHATEST_ON')).toBe(true);
 
-    // Trigger diagnostic for unresolved include inside HLSLPROGRAM
-    const hlslLine = content.split(/\r?\n/).findIndex((l) => l.includes('HLSLPROGRAM')) + 1;
-    await clientConn.sendNotification('textDocument/didChange', {
-      textDocument: { uri: shaderUri, version: 2 },
-      contentChanges: [
-        {
-          range: { start: { line: hlslLine, character: 0 }, end: { line: hlslLine, character: 0 } },
-          text: '#include "Packages/nonexistent.pkg/Missing.hlsl"\n',
-        },
-      ],
-    });
-    await new Promise((r) => setTimeout(r, 25));
-    const latestDiag = publishedDiagnostics[publishedDiagnostics.length - 1] as { diagnostics: Array<{ message: string }> };
-    expect(latestDiag.diagnostics.some((d) => d.message.includes('Missing.hlsl'))).toBe(true);
-
-    clientConn.dispose();
-    serverHandle.dispose();
+      const beforeDiagCount = publishedDiagnostics.length;
+      const hlslLine = content.split(/\r?\n/).findIndex((l) => l.includes('HLSLPROGRAM')) + 1;
+      await clientConn.sendNotification('textDocument/didChange', {
+        textDocument: { uri: shaderUri, version: 2 },
+        contentChanges: [
+          {
+            range: { start: { line: hlslLine, character: 0 }, end: { line: hlslLine, character: 0 } },
+            text: '#include "Packages/nonexistent.pkg/Missing.hlsl"\n',
+          },
+        ],
+      });
+      for (let w = 0; w < 50 && publishedDiagnostics.length === beforeDiagCount; w++) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const latestDiag = publishedDiagnostics[publishedDiagnostics.length - 1] as { diagnostics: Array<{ message: string }> };
+      expect(latestDiag.diagnostics.some((d) => d.message.includes('Missing.hlsl'))).toBe(true);
+    } finally {
+      clientConn.dispose();
+      serverHandle.dispose();
+      clientToServer.destroy();
+      serverToClient.destroy();
+    }
   });
 
   it('resolves warm DefinitionRequest across 50 nested #include files in under 50ms on average', () => {

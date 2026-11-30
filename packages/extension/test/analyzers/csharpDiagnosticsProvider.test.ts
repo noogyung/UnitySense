@@ -8,6 +8,8 @@ import type { ProjectSettingsCache } from '../../src/contracts/index.ts';
 
 function makeCache(): ProjectSettingsCache {
   return {
+    schemaVersion: 1,
+    updatedAt: '',
     tags: ['Untagged', 'Player', 'Enemy'],
     layers: [
       { index: 0, name: 'Default' },
@@ -15,11 +17,11 @@ function makeCache(): ProjectSettingsCache {
     ],
     sortingLayers: [],
     buildScenes: [
-      { name: 'MainMenu', path: 'Assets/Scenes/MainMenu.unity', enabled: true, buildIndex: 0 },
-      { name: 'DisabledScene', path: 'Assets/Scenes/DisabledScene.unity', enabled: false, buildIndex: -1 },
+      { name: 'MainMenu', path: 'Assets/Scenes/MainMenu.unity', guid: 'scene-main', enabled: true, buildIndex: 0 },
+      { name: 'DisabledScene', path: 'Assets/Scenes/DisabledScene.unity', guid: 'scene-disabled', enabled: false, buildIndex: -1 },
     ],
     inputAxes: [],
-    animators: [],
+    animatorControllers: [],
   };
 }
 

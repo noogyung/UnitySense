@@ -592,7 +592,13 @@ describe('ShaderKeywordContextStatusBar & ShaderVariantCodeLensProvider', () => 
       shaderText,
       projectRoot,
     );
-    const rgbHoverMd = typeof rgbHover?.contents === 'string' ? rgbHover.contents : rgbHover?.contents.value;
+    const getHoverValue = (h: ReturnType<typeof hoverProvider.provideHover>) =>
+      typeof h?.contents === 'string'
+        ? h.contents
+        : h?.contents && !Array.isArray(h.contents) && 'value' in h.contents
+          ? h.contents.value
+          : '';
+    const rgbHoverMd = getHoverValue(rgbHover);
     expect(rgbHoverMd).toContain('```hlsl\nfloat3 .rgb\n```');
     expect(rgbHoverMd).toContain('[UnitySense] 벡터 스위즐 (float3)');
 
@@ -602,7 +608,7 @@ describe('ShaderKeywordContextStatusBar & ShaderVariantCodeLensProvider', () => 
       shaderText,
       projectRoot,
     );
-    const colAlphaMd = typeof colAlphaHover?.contents === 'string' ? colAlphaHover.contents : colAlphaHover?.contents.value;
+    const colAlphaMd = getHoverValue(colAlphaHover);
     expect(colAlphaMd).toContain('```hlsl\nfloat .a\n```');
     expect(colAlphaMd).toContain('[UnitySense] 벡터 스위즐 (float)');
 
@@ -613,7 +619,7 @@ describe('ShaderKeywordContextStatusBar & ShaderVariantCodeLensProvider', () => 
       shaderText,
       projectRoot,
     );
-    const offIfMd = typeof offIfHover?.contents === 'string' ? offIfHover.contents : offIfHover?.contents.value;
+    const offIfMd = getHoverValue(offIfHover);
     expect(offIfMd).toContain('_DETAIL_ALBEDO_ON');
     expect(offIfMd).toContain('OFF (비활성)');
 
@@ -641,7 +647,7 @@ describe('ShaderKeywordContextStatusBar & ShaderVariantCodeLensProvider', () => 
       shaderText,
       projectRoot,
     );
-    const onIfMd = typeof onIfHover?.contents === 'string' ? onIfHover.contents : onIfHover?.contents.value;
+    const onIfMd = getHoverValue(onIfHover);
     expect(onIfMd).toContain('ON (활성)');
 
     const onPragmaHover = hoverProvider.provideHover(
@@ -650,7 +656,7 @@ describe('ShaderKeywordContextStatusBar & ShaderVariantCodeLensProvider', () => 
       shaderText,
       projectRoot,
     );
-    const onPragmaMd = typeof onPragmaHover?.contents === 'string' ? onPragmaHover.contents : onPragmaHover?.contents.value;
+    const onPragmaMd = getHoverValue(onPragmaHover);
     expect(onPragmaMd).toContain('ON (활성)');
 
     // 6. Local variable & function parameter completion inside Frag
@@ -800,7 +806,7 @@ describe('ShaderKeywordContextStatusBar & ShaderVariantCodeLensProvider', () => 
       },
     } as unknown as vscode.TextEditor;
 
-    api.shaderKeywordStatusBar.applyInactiveDecorations(mockEditor);
+    api!.shaderKeywordStatusBar.applyInactiveDecorations(mockEditor);
     // Guard body (lines 1..3) must NOT be dimmed; only #ifndef FROM_INCLUDED_HEADER body (line 6) is dimmed.
     expect(decoratedRanges.map((r) => ({ start: r.start.line, end: r.end.line }))).toEqual([
       { start: 6, end: 6 },
@@ -910,7 +916,7 @@ describe('ShaderKeywordContextStatusBar & ShaderVariantCodeLensProvider', () => 
       },
     } as unknown as vscode.TextEditor;
 
-    api.shaderKeywordStatusBar.applyInactiveDecorations(mockEditor);
+    api!.shaderKeywordStatusBar.applyInactiveDecorations(mockEditor);
     // Line 2 (#if MY_FEATURE body) and line 5 (#ifdef DEAD_MACRO body) must be dimmed; line 8 (#if ACTIVE_FEATURE body) must stay active.
     expect(decoratedRanges.map((r) => ({ start: r.start.line, end: r.end.line }))).toEqual([
       { start: 2, end: 2 },

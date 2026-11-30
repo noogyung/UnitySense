@@ -1223,6 +1223,19 @@ export const env = {
   },
 };
 
+export const ColorThemeKind = {
+  Light: 1,
+  Dark: 2,
+  HighContrast: 3,
+  HighContrastLight: 4,
+};
+
+export const TextDocumentSaveReason = {
+  Manual: 1,
+  AfterDelay: 2,
+  FocusOut: 3,
+};
+
 export const __mock = {
   createTextDocument: createMockTextDocument,
   configStore,
@@ -1288,6 +1301,8 @@ export default {
   ThemeIcon,
   TreeItem,
   TextDocumentChangeReason,
+  TextDocumentSaveReason,
+  ColorThemeKind,
   ExtensionMode,
   ConfigurationTarget,
   RelativePattern,

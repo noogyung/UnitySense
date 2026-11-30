@@ -22,7 +22,12 @@ export function loadUnityApiDatabase(extensionPath?: string): UnityApiDatabase {
   if (extensionPath) {
     candidates.push(path.join(extensionPath, 'resources', 'unity-api.json'));
   }
-  const here = path.dirname(fileURLToPath(import.meta.url));
+  const here =
+    typeof __dirname === 'string'
+      ? __dirname
+      : import.meta.url
+        ? path.dirname(fileURLToPath(import.meta.url))
+        : process.cwd();
   candidates.push(path.resolve(here, '../../resources/unity-api.json'));
   candidates.push(path.resolve(here, '../../../resources/unity-api.json'));
 

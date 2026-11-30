@@ -9,14 +9,14 @@ import type { ProjectSettingsCache } from '../../src/contracts/index.ts';
 
 function emptyCache(): ProjectSettingsCache {
   return {
+    schemaVersion: 1,
+    updatedAt: '',
     tags: [],
     layers: [],
     sortingLayers: [],
     inputAxes: [],
-    scenes: [],
-    animatorParameters: {},
-    resourcesPaths: [],
-    shaderProperties: [],
+    buildScenes: [],
+    animatorControllers: [],
   };
 }
 
