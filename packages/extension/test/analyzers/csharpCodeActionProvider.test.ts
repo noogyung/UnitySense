@@ -471,4 +471,69 @@ describe('UnityCSharpCodeActionProvider', () => {
     expect(afterHash).toContain('private static readonly int _2DArrayId = Shader.PropertyToID("_2DArray");');
     expect(afterHash).toContain('Debug.Log("http://x"); _mat.SetFloat(_2DArrayId, 1f);');
   });
+
+  it('inserts Awake assignment when only == null check exists, disambiguates field/hash collisions, and supports OnRenderObject', async () => {
+    fs.mkdirSync(TEMP_DIR, { recursive: true });
+    const provider = new UnityCSharpCodeActionProvider();
+    const csPath = path.join(TEMP_DIR, 'CollisionsAndEquality.cs');
+    const source = [
+      'using UnityEngine;',
+      '',
+      'public class CollisionActor : MonoBehaviour',
+      '{',
+      '    private static readonly int MainTexId = Shader.PropertyToID("_MainTex");',
+      '    private Rigidbody _cachedRigidbody;',
+      '    private Renderer _cachedRenderer;',
+      '    private Material _mat;',
+      '    private void Awake()',
+      '    {',
+      '        if (_cachedRigidbody == null) Debug.Log("missing");',
+      '        _cachedRenderer = GetComponent<Renderer>();',
+      '    }',
+      '    private void OnRenderObject()',
+      '    {',
+      '        var rb = GetComponent<Rigidbody>();',
+      '        var childRend = GetComponentInChildren<Renderer>();',
+      '        _mat.SetFloat("MainTex", 1f);',
+      '    }',
+      '}',
+    ].join('\n');
+    fs.writeFileSync(csPath, source, 'utf8');
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(csPath));
+
+    // 1. if (_cachedRigidbody == null) must NOT suppress inserting _cachedRigidbody = GetComponent<Rigidbody>();
+    const rbFix = provider
+      .provideCodeActions(doc, new vscode.Range(15, 20, 15, 20))
+      .find((a) => a.title.includes("Awake()에 'Rigidbody'"));
+    expect(rbFix).toBeDefined();
+    await vscode.workspace.applyEdit(rbFix!.edit!);
+    const afterRb = fs.readFileSync(csPath, 'utf8');
+    expect(afterRb).toContain('_cachedRigidbody = GetComponent<Rigidbody>();');
+    expect(afterRb).toContain('var rb = _cachedRigidbody;');
+
+    // 2. GetComponentInChildren<Renderer>() must disambiguate from existing _cachedRenderer = GetComponent<Renderer>()
+    fs.writeFileSync(csPath, source, 'utf8');
+    const doc2 = vscode.__mock.createTextDocument(vscode.Uri.file(csPath), source, 'csharp');
+    const childFix = provider
+      .provideCodeActions(doc2, new vscode.Range(16, 28, 16, 28))
+      .find((a) => a.title.includes("Awake()에 'Renderer'"));
+    expect(childFix).toBeDefined();
+    await vscode.workspace.applyEdit(childFix!.edit!);
+    const afterChild = fs.readFileSync(csPath, 'utf8');
+    expect(afterChild).toContain('private Renderer _cachedRendererInChildren;');
+    expect(afterChild).toContain('_cachedRendererInChildren = GetComponentInChildren<Renderer>();');
+    expect(afterChild).toContain('var childRend = _cachedRendererInChildren;');
+
+    // 3. "MainTex" must disambiguate from existing MainTexId = Shader.PropertyToID("_MainTex")
+    fs.writeFileSync(csPath, source, 'utf8');
+    const doc3 = vscode.__mock.createTextDocument(vscode.Uri.file(csPath), source, 'csharp');
+    const hashFix = provider
+      .provideCodeActions(doc3, new vscode.Range(17, 25, 17, 25))
+      .find((a) => a.title.includes('static readonly int'));
+    expect(hashFix).toBeDefined();
+    await vscode.workspace.applyEdit(hashFix!.edit!);
+    const afterHash = fs.readFileSync(csPath, 'utf8');
+    expect(afterHash).toContain('private static readonly int MainTexId2 = Shader.PropertyToID("MainTex");');
+    expect(afterHash).toContain('_mat.SetFloat(MainTexId2, 1f);');
+  });
 });

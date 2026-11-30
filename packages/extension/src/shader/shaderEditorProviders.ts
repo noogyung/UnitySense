@@ -1986,7 +1986,12 @@ export function collectComputeAndShaderLabDiagnostics(
   const nextLineContinuationRe = /^[+\-*/%?:=&|^<>.,)\];]/;
 
   for (const blk of syntaxBlockRanges) {
-    const parenStack: Array<{ ch: '(' | '['; line: number; col: number; isForHeader: boolean }> = [];
+    type ParenEntry = { ch: '(' | '['; line: number; col: number; isForHeader: boolean };
+    let parenStack: ParenEntry[] = [];
+    const parenBranchStack: Array<{
+      entryStack: ParenEntry[];
+      branchEndStacks: ParenEntry[][];
+    }> = [];
     let inPreprocCont = false;
     for (let ln = blk.start; ln <= blk.end && ln < hlslStrippedLines.length; ln++) {
       const hlslLine = hlslStrippedLines[ln] ?? '';
@@ -1996,6 +2001,23 @@ export function collectComputeAndShaderLabDiagnostics(
       }
       if (/^\s*#/.test(hlslLine)) {
         inPreprocCont = hlslLine.trimEnd().endsWith('\\');
+        const trimmedPreproc = hlslLine.trim();
+        if (!/^#\s*define\b/.test(trimmedPreproc)) {
+          if (/^#\s*(?:if|ifdef|ifndef)\b/.test(trimmedPreproc)) {
+            parenBranchStack.push({
+              entryStack: [...parenStack],
+              branchEndStacks: [],
+            });
+          } else if (/^#\s*(?:elif|else)\b/.test(trimmedPreproc) && parenBranchStack.length > 0) {
+            const top = parenBranchStack[parenBranchStack.length - 1];
+            top.branchEndStacks.push([...parenStack]);
+            parenStack = [...top.entryStack];
+          } else if (/^#\s*endif\b/.test(trimmedPreproc) && parenBranchStack.length > 0) {
+            const top = parenBranchStack.pop()!;
+            top.branchEndStacks.push([...parenStack]);
+            parenStack = [...top.branchEndStacks[0]];
+          }
+        }
         continue;
       }
 
@@ -2191,6 +2213,29 @@ const HLSL_KNOWN_CALLABLE_NAMES = new Set<string>([
   'AllMemoryBarrier', 'AllMemoryBarrierWithGroupSync',
   'countbits', 'firstbithigh', 'firstbitlow', 'reversebits', 'f16tof32', 'f32tof16',
   'ldexp', 'frexp', 'D3DCOLORtoUBYTE4', 'lit', 'dst', 'noise', 'tex1D', 'tex2Dbias', 'tex2Dgrad',
+  // DXR / Raytracing intrinsics
+  'TraceRay', 'CallShader', 'ReportHit', 'AcceptHitAndEndSearch', 'IgnoreHit',
+  'DispatchRaysIndex', 'DispatchRaysDimensions', 'WorldRayOrigin', 'WorldRayDirection',
+  'ObjectRayOrigin', 'ObjectRayDirection', 'RayTMin', 'RayTCurrent', 'HitKind',
+  'InstanceID', 'InstanceIndex', 'PrimitiveIndex', 'GeometryIndex',
+  'ObjectToWorld3x4', 'ObjectToWorld4x3', 'WorldToObject3x4', 'WorldToObject4x3', 'RayFlags',
+  // SM6 Wave / Quad intrinsics
+  'WaveActiveSum', 'WaveActiveProduct', 'WaveActiveMin', 'WaveActiveMax',
+  'WaveActiveAllTrue', 'WaveActiveAnyTrue', 'WaveActiveAllEqual', 'WaveActiveBallot',
+  'WaveActiveCountBits', 'WaveActiveBitAnd', 'WaveActiveBitOr', 'WaveActiveBitXor',
+  'WaveReadLaneFirst', 'WaveReadLaneAt', 'WaveGetLaneIndex', 'WaveGetLaneCount', 'WaveIsFirstLane',
+  'WavePrefixSum', 'WavePrefixProduct', 'WavePrefixCountBits',
+  'QuadReadLaneAt', 'QuadReadAcrossX', 'QuadReadAcrossY', 'QuadReadAcrossDiagonal',
+  'NonUniformResourceIndex',
+  // CoreRP / Unity shader macros
+  'SAMPLE_TEXTURE2D_GRAD', 'SAMPLE_TEXTURE2D_BIAS', 'SAMPLE_TEXTURE2D_ARRAY', 'SAMPLE_TEXTURE2D_ARRAY_LOD',
+  'SAMPLE_TEXTURECUBE', 'SAMPLE_TEXTURECUBE_LOD', 'SAMPLE_TEXTURECUBE_ARRAY',
+  'SAMPLE_TEXTURE3D', 'SAMPLE_TEXTURE3D_LOD', 'LOAD_TEXTURE2D', 'LOAD_TEXTURE2D_LOD',
+  'GATHER_TEXTURE2D', 'GATHER_RED_TEXTURE2D', 'GATHER_GREEN_TEXTURE2D', 'GATHER_BLUE_TEXTURE2D', 'GATHER_ALPHA_TEXTURE2D',
+  'UNITY_BRANCH', 'UNITY_UNROLL', 'UNITY_LOOP', 'UNITY_FLATTEN',
+  'UNITY_TRANSFER_VERTEX_OUTPUT_STEREO', 'UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO',
+  'UNITY_SETUP_INSTANCE_ID', 'UNITY_TRANSFER_INSTANCE_ID', 'UNITY_ACCESS_INSTANCED_PROP',
+  'UNITY_DEFINE_INSTANCED_PROP', 'UNITY_DOTS_INSTANCED_PROP',
 ]);
 
 const INCLUDE_COMPLETION_LINE_RE = /^\s*#\s*include(?:_with_pragmas)?\s*["<][^">]*$/;

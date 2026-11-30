@@ -118,7 +118,7 @@ function stripCommentsAndHlslBlocksPreservingLayout(shaderText: string): string 
 export function findFallbackOrUsePassAtPosition(
   shaderText: string,
   line: number,
-  _character: number,
+  character: number,
 ): ShaderDirectiveTarget | null {
   const clean = stripCommentsAndHlslBlocksPreservingLayout(shaderText);
 
@@ -140,7 +140,12 @@ export function findFallbackOrUsePassAtPosition(
     const startCol = lastNewline < 0 ? absStart : absStart - lastNewline - 1;
     const endCol = startCol + match[1].length;
 
-    if (matchLine === line) {
+    const kwPrefix = clean.slice(0, match.index);
+    const kwLastNewline = kwPrefix.lastIndexOf('\n');
+    const directiveStartCol = kwLastNewline < 0 ? match.index : match.index - kwLastNewline - 1;
+    const directiveEndCol = directiveStartCol + fullMatch.length;
+
+    if (matchLine === line && character >= directiveStartCol && character <= directiveEndCol) {
       return {
         kind: 'Fallback',
         shaderName: rawName,
@@ -168,7 +173,12 @@ export function findFallbackOrUsePassAtPosition(
     const startCol = lastNewline < 0 ? absStart : absStart - lastNewline - 1;
     const endCol = startCol + innerLen;
 
-    if (matchLine === line) {
+    const kwPrefix = clean.slice(0, match.index);
+    const kwLastNewline = kwPrefix.lastIndexOf('\n');
+    const directiveStartCol = kwLastNewline < 0 ? match.index : match.index - kwLastNewline - 1;
+    const directiveEndCol = directiveStartCol + fullMatch.length;
+
+    if (matchLine === line && character >= directiveStartCol && character <= directiveEndCol) {
       return {
         kind: 'UsePass',
         shaderName,
@@ -176,48 +186,6 @@ export function findFallbackOrUsePassAtPosition(
         line: matchLine,
         startCol,
         endCol,
-      };
-    }
-  }
-
-  const rawLine = shaderText.split(/\r?\n/)[line];
-  if (!rawLine) return null;
-  const lineNoComment = rawLine.replace(/\/\/.*$/, '');
-
-  const lineFallback = /\bFallback\s+"([^"]+)"/i.exec(lineNoComment);
-  if (lineFallback) {
-    const rawName = lineFallback[1].trim();
-    if (rawName && rawName.toLowerCase() !== 'off') {
-      const quoteIdx = lineFallback[0].indexOf('"');
-      const nameOffset = lineFallback[0].indexOf(lineFallback[1], quoteIdx + 1);
-      if (nameOffset >= 0) {
-        const startCol = lineFallback.index + nameOffset;
-        return {
-          kind: 'Fallback',
-          shaderName: rawName,
-          line,
-          startCol,
-          endCol: startCol + lineFallback[1].length,
-        };
-      }
-    }
-  }
-
-  const lineUsePass = /\bUsePass\s+"([^"]+)\/([^"\/]+)"/i.exec(lineNoComment);
-  if (lineUsePass) {
-    const shaderName = lineUsePass[1].trim();
-    const passName = lineUsePass[2].trim();
-    if (shaderName && passName) {
-      const quoteIdx = lineUsePass[0].indexOf('"');
-      const startCol = lineUsePass.index + quoteIdx + 1;
-      const innerLen = lineUsePass[1].length + 1 + lineUsePass[2].length;
-      return {
-        kind: 'UsePass',
-        shaderName,
-        passName,
-        line,
-        startCol,
-        endCol: startCol + innerLen,
       };
     }
   }

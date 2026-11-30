@@ -282,4 +282,101 @@ describe('Omni Shader Features in shader-lsp', () => {
     expect(smooth).toBeDefined();
     expect(smooth?.additionalTextEdits).toBeUndefined();
   });
+
+  it('does not insert URP Core.hlsl for HDRP or Built-in projects when completing CoreRP macros', () => {
+    // 1. HDRP project (no URP) -> uses HDRP ShaderVariables.hlsl, never URP Core.hlsl
+    const hdrpCtx = createTempContext();
+    const hdrpPkgDir = path.join(
+      hdrpCtx.projectRoot,
+      'Library',
+      'PackageCache',
+      'com.unity.render-pipelines.high-definition@14.0.10',
+    );
+    fs.mkdirSync(hdrpPkgDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(hdrpPkgDir, 'package.json'),
+      JSON.stringify({ name: 'com.unity.render-pipelines.high-definition', version: '14.0.10' }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(hdrpCtx.projectRoot, 'Packages', 'manifest.json'),
+      JSON.stringify({
+        dependencies: { 'com.unity.render-pipelines.high-definition': '14.0.10' },
+      }),
+      'utf8',
+    );
+    const hdrpGraph = new IncludeDependencyGraph(hdrpCtx);
+    const hdrpCompletion = new ShaderCompletionProvider(hdrpGraph);
+    const hdrpUri = pathToFileURL(
+      path.join(hdrpCtx.projectRoot, 'Assets', 'Shaders', 'HdrpTest.shader'),
+    ).toString();
+    const hdrpSrc = [
+      'Shader "Custom/HdrpTest"',
+      '{',
+      '    SubShader { Pass {',
+      '        HLSLPROGRAM',
+      '        TEXTURE2D',
+      '        ENDHLSL',
+      '    } }',
+      '}',
+    ].join('\n');
+    const hdrpItems = hdrpCompletion.provideCompletionItems(hdrpUri, { line: 4, character: 17 }, hdrpSrc);
+    const hdrpTex = hdrpItems.find((i) => i.label === 'TEXTURE2D');
+    expect(hdrpTex).toBeDefined();
+    expect(hdrpTex?.additionalTextEdits?.length).toBe(1);
+    expect(hdrpTex?.additionalTextEdits?.[0].newText).toContain(
+      'Packages/com.unity.render-pipelines.high-definition/Runtime/ShaderLibrary/ShaderVariables.hlsl',
+    );
+    expect(hdrpTex?.additionalTextEdits?.[0].newText).not.toContain('com.unity.render-pipelines.universal');
+
+    // 2. Built-in project (neither URP nor HDRP) -> no URP Core.hlsl auto-include
+    const builtinCtx = createTempContext();
+    const builtinGraph = new IncludeDependencyGraph(builtinCtx);
+    const builtinCompletion = new ShaderCompletionProvider(builtinGraph);
+    const builtinUri = pathToFileURL(
+      path.join(builtinCtx.projectRoot, 'Assets', 'Shaders', 'BuiltinTest.shader'),
+    ).toString();
+    const builtinItems = builtinCompletion.provideCompletionItems(
+      builtinUri,
+      { line: 4, character: 17 },
+      hdrpSrc,
+    );
+    const builtinTex = builtinItems.find((i) => i.label === 'TEXTURE2D');
+    expect(builtinTex).toBeDefined();
+    expect(builtinTex?.additionalTextEdits).toBeUndefined();
+  });
+
+  it('preserves separate block scopes for sequential for (int i = 0; ...) loops', () => {
+    const ctx = createTempContext();
+    const graph = new IncludeDependencyGraph(ctx);
+    const hover = new ShaderHoverProvider(graph);
+    const shaderPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'SequentialFor.hlsl');
+    const uri = pathToFileURL(shaderPath).toString();
+    const hlsl = [
+      'float SumTwoLoops(float seed) {',
+      '    float total = seed;',
+      '    for (int i = 0; i < 4; i++) {',
+      '        total += i;',
+      '    }',
+      '    for (int i = 0; i < 8; i++) {',
+      '        total += i;',
+      '    }',
+      '    return total;',
+      '}',
+    ].join('\n');
+
+    const parsed = graph.setOpenDocumentContent(uri, hlsl);
+    expect(parsed).toBeDefined();
+
+    const firstLoopScope = parsed.localVarScopes.find((s) => 3 >= s.startLine && 3 <= s.endLine);
+    const secondLoopScope = parsed.localVarScopes.find((s) => 6 >= s.startLine && 6 <= s.endLine);
+    expect(firstLoopScope?.declarations.get('i')?.line).toBe(2);
+    expect(secondLoopScope?.declarations.get('i')?.line).toBe(5);
+
+    // Outer parameter `seed` remains visible inside inner loop scopes
+    expect(firstLoopScope?.declarations.get('seed')?.line).toBe(0);
+
+    const hoverResult = hover.provideHover(uri, { line: 3, character: 17 }, hlsl);
+    expect(hoverResult).not.toBeNull();
+  });
 });

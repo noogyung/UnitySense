@@ -235,18 +235,21 @@ function stripCommentsPreservingStrings(source: string): string {
   return out;
 }
 
-/**
- * Extract CustomEditor and CustomEditorForRenderPipeline directives with exact 0-based line/column spans.
- * Ignores comments and HLSL/CG program/include blocks while preserving line/column offsets.
- */
-export function extractCustomEditorDirectives(shaderText: string): CustomEditorDirective[] {
+interface CustomEditorDirectiveWithSpan extends CustomEditorDirective {
+  directiveStartCol: number;
+  directiveEndCol: number;
+}
+
+function extractCustomEditorDirectivesWithSpan(
+  shaderText: string,
+): CustomEditorDirectiveWithSpan[] {
   const withoutComments = stripCommentsPreservingStrings(shaderText);
   const withoutHlslBlocks = withoutComments.replace(
     /\b(?:HLSLPROGRAM|HLSLINCLUDE)[\s\S]*?\bENDHLSL\b|\b(?:CGPROGRAM|CGINCLUDE)[\s\S]*?\bENDCG\b/g,
     (block) => block.replace(/[^\r\n]/g, ' '),
   );
 
-  const directives: CustomEditorDirective[] = [];
+  const directives: CustomEditorDirectiveWithSpan[] = [];
   const editorRe =
     /\b(CustomEditorForRenderPipeline)\s+["']([^"']+)["'](?:\s+["'][^"']*["'])?|\b(CustomEditor)\s+["']([^"']+)["']/gi;
   let match: RegExpExecArray | null;
@@ -266,16 +269,40 @@ export function extractCustomEditorDirectives(shaderText: string): CustomEditorD
     const lastNewline = prefix.lastIndexOf('\n');
     const line = prefix.split('\n').length - 1;
     const startCol = lastNewline < 0 ? absStart : absStart - lastNewline - 1;
+
+    const kwPrefix = withoutHlslBlocks.slice(0, match.index);
+    const kwLastNewline = kwPrefix.lastIndexOf('\n');
+    const directiveStartCol = kwLastNewline < 0 ? match.index : match.index - kwLastNewline - 1;
+    const directiveEndCol = directiveStartCol + fullMatch.length;
+
     directives.push({
       kind,
       name: rawName,
       line,
       startCol,
       endCol: startCol + rawName.length,
+      directiveStartCol,
+      directiveEndCol,
     });
   }
 
   return directives;
+}
+
+/**
+ * Extract CustomEditor and CustomEditorForRenderPipeline directives with exact 0-based line/column spans.
+ * Ignores comments and HLSL/CG program/include blocks while preserving line/column offsets.
+ */
+export function extractCustomEditorDirectives(shaderText: string): CustomEditorDirective[] {
+  return extractCustomEditorDirectivesWithSpan(shaderText).map(
+    ({ kind, name, line, startCol, endCol }) => ({
+      kind,
+      name,
+      line,
+      startCol,
+      endCol,
+    }),
+  );
 }
 
 /**
@@ -296,37 +323,25 @@ export function extractCustomEditorNames(shaderText: string): string[] {
 export function findCustomEditorAtPosition(
   shaderText: string,
   line: number,
-  _character: number,
+  character: number,
 ): CustomEditorDirective | null {
-  for (const dir of extractCustomEditorDirectives(shaderText)) {
-    if (dir.line === line) {
-      return dir;
+  for (const dir of extractCustomEditorDirectivesWithSpan(shaderText)) {
+    if (
+      dir.line === line &&
+      character >= dir.directiveStartCol &&
+      character <= dir.directiveEndCol
+    ) {
+      return {
+        kind: dir.kind,
+        name: dir.name,
+        line: dir.line,
+        startCol: dir.startCol,
+        endCol: dir.endCol,
+      };
     }
   }
 
-  const rawLine = shaderText.split(/\r?\n/)[line];
-  if (!rawLine) return null;
-  const lineNoComment = rawLine.replace(/\/\/.*$/, '');
-  const lineMatch =
-    /\b(CustomEditorForRenderPipeline)\s+["']([^"']+)["'](?:\s+["'][^"']*["'])?|\b(CustomEditor)\s+["']([^"']+)["']/i.exec(
-      lineNoComment,
-    );
-  if (!lineMatch) return null;
-  const kind = lineMatch[1] ? 'CustomEditorForRenderPipeline' : 'CustomEditor';
-  const rawName = (lineMatch[2] ?? lineMatch[4] ?? '').trim();
-  if (!rawName) return null;
-  const quoteMatch = /["']/.exec(lineMatch[0]);
-  const quoteIdx = quoteMatch ? quoteMatch.index : -1;
-  const nameOffset = lineMatch[0].indexOf(rawName, quoteIdx + 1);
-  if (nameOffset < 0) return null;
-  const startCol = lineMatch.index + nameOffset;
-  return {
-    kind,
-    name: rawName,
-    line,
-    startCol,
-    endCol: startCol + rawName.length,
-  };
+  return null;
 }
 
 function collectCsFilesInRoot(rootDir: string, cache: ProjectCustomEditorCache): string[] {
@@ -968,7 +983,7 @@ export function resolveCustomEditorProperties(
     referencedProperties,
   };
 
-  const snapshotNegativeDirStats = (): Array<{ path: string; mtimeMs: number; size: number }> => {
+  const snapshotNegativeDirStats = (): FileStatSnapshot[] => {
     const root = getResolverProjectRoot(resolver);
     const dirs = [
       path.join(root, 'Assets'),

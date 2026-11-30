@@ -24,6 +24,9 @@ import {
   executeShaderLiveTestCommand,
   runShaderLiveTest,
 } from '../../src/shader/shaderLiveTester.ts';
+import { findCustomEditorAtPosition } from '../../src/shader/shaderCustomEditorResolver.ts';
+import { findFallbackOrUsePassAtPosition } from '../../src/shader/shaderFallbackResolver.ts';
+import { ShaderExplorerProvider } from '../../src/shader/shaderExplorerView.ts';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, '../../../..');
@@ -987,5 +990,94 @@ describe('Omni Shader Integrated Capabilities', () => {
 
     // Lines 5-6 (`half4 c2 = c1\n * (1.0 - pos.z);`) are a valid multiline expression -> NO false positive
     expect(live.diagnostics.some((d) => d.range.start.line === 5)).toBe(false);
+  });
+
+  it('allows DXR/Wave/Unity macros and #if/#else/#endif multi-line function calls without false Error diagnostics', () => {
+    const ctx = createTempProject();
+    const shaderPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'DxrAndPreproc.hlsl');
+    const code = [
+      'float Combine(float a, float b) { return a + b; }',
+      'void RunCompute(uint3 id : SV_DispatchThreadID) {',
+      '    UNITY_BRANCH',
+      '    if (id.x > 0) {',
+      '        float w = WaveActiveSum((float)id.x);',
+      '        float r = Combine(',
+      '#if defined(USE_A)',
+      '            w,',
+      '#else',
+      '            1.0,',
+      '#endif',
+      '            2.0);',
+      '    }',
+      '    TraceRay(SceneBVH, 0, 0xFF, 0, 1, 0, ray, payload);',
+      '}',
+    ].join('\n');
+    const graph = new IncludeDependencyGraph(ctx);
+    const diags = collectComputeAndShaderLabDiagnostics(makeDoc(shaderPath, code), graph);
+    const errors = diags.filter((d) => d.severity === vscode.DiagnosticSeverity.Error);
+    expect(errors).toEqual([]);
+  });
+
+  it('never matches Fallback or CustomEditor inside block comments or HLSLPROGRAM blocks and respects cursor character span', () => {
+    const shaderText = [
+      'Shader "Custom/CommentedDirectives"',
+      '{',
+      '    /* Fallback "Hidden/Fake" */',
+      '    /* CustomEditor "FakeEditor" */',
+      '    SubShader { Pass {',
+      '        HLSLPROGRAM',
+      '        // Fallback "Hidden/InHlsl"',
+      '        // CustomEditor "InHlslEditor"',
+      '        float4 v() : SV_POSITION { return 0; }',
+      '        ENDHLSL',
+      '    } }',
+      '    Fallback "Custom/RealFallback"',
+      '    CustomEditor "RealEditor"',
+      '}',
+    ].join('\n');
+
+    expect(findFallbackOrUsePassAtPosition(shaderText, 2, 10)).toBeNull();
+    expect(findCustomEditorAtPosition(shaderText, 3, 10)).toBeNull();
+    expect(findFallbackOrUsePassAtPosition(shaderText, 6, 15)).toBeNull();
+    expect(findCustomEditorAtPosition(shaderText, 7, 15)).toBeNull();
+
+    // Outside directive span on valid line -> null; inside directive span -> matched
+    expect(findFallbackOrUsePassAtPosition(shaderText, 11, 0)).toBeNull();
+    expect(findFallbackOrUsePassAtPosition(shaderText, 11, 16)?.shaderName).toBe('Custom/RealFallback');
+    expect(findCustomEditorAtPosition(shaderText, 12, 0)).toBeNull();
+    expect(findCustomEditorAtPosition(shaderText, 12, 18)?.name).toBe('RealEditor');
+  });
+
+  it('lazily expands ShaderExplorerProvider file nodes only when getChildren(fileNode) is called', () => {
+    const ctx = createTempProject();
+    const shaderPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'LazyExplorer.shader');
+    fs.writeFileSync(
+      shaderPath,
+      [
+        'Shader "Custom/LazyExplorer"',
+        '{',
+        '    Properties { _Color ("Color", Color) = (1,1,1,1) }',
+        '    SubShader { Pass { HLSLPROGRAM',
+        '    #pragma vertex vert',
+        '    #pragma fragment frag',
+        '    float4 vert(float4 p : POSITION) : SV_POSITION { return p; }',
+        '    float4 frag() : SV_Target { return 1; }',
+        '    ENDHLSL } }',
+        '}',
+      ].join('\n'),
+      'utf8',
+    );
+    const graph = new IncludeDependencyGraph(ctx);
+    const explorer = new ShaderExplorerProvider(() => ctx.projectRoot, graph);
+
+    const rootNodes = explorer.getChildren();
+    expect(rootNodes.length).toBe(1);
+    expect(rootNodes[0].kind).toBe('file');
+    expect(rootNodes[0].children).toBeUndefined();
+
+    const fileChildren = explorer.getChildren(rootNodes[0]);
+    expect(fileChildren.length).toBeGreaterThan(0);
+    expect(fileChildren.some((c) => c.kind === 'section')).toBe(true);
+    explorer.dispose();
   });
 });

@@ -547,4 +547,44 @@ describe('codeAutoIndent', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('handles nested quotes in interpolated strings and nested parens in switch / braceless if headers', () => {
+    const raw = [
+      'public class InterpAndSwitch',
+      '{',
+      'void Run(int x)',
+      '{',
+      'var msg = $"val: {Get("key")}";',
+      'if (GetFlag(x))',
+      'DoWork();',
+      'switch (GetState(x))',
+      '{',
+      'case 0:',
+      'BreakOut();',
+      'break;',
+      '}',
+      '}',
+      '}',
+    ].join('\n');
+
+    const expected = [
+      'public class InterpAndSwitch',
+      '{',
+      '    void Run(int x)',
+      '    {',
+      '        var msg = $"val: {Get("key")}";',
+      '        if (GetFlag(x))',
+      '            DoWork();',
+      '        switch (GetState(x))',
+      '        {',
+      '            case 0:',
+      '                BreakOut();',
+      '                break;',
+      '        }',
+      '    }',
+      '}',
+    ].join('\n');
+
+    assert.equal(autoIndentText(raw, 'csharp', { tabSize: 4, insertSpaces: true }), expected);
+  });
 });

@@ -94,7 +94,13 @@ export function maskCSharpCommentsAndStrings(source: string): string {
   const maskCharLiteral = (): void => {
     pushMasked(1);
     while (i < n) {
+      if (source[i] === '\n' || source[i] === '\r') {
+        break;
+      }
       if (source[i] === '\\' && i + 1 < n) {
+        if (source[i + 1] === '\n' || source[i + 1] === '\r') {
+          break;
+        }
         pushMasked(2);
         continue;
       }
@@ -252,6 +258,21 @@ export function maskCSharpCommentsAndStrings(source: string): string {
   const tryMaskCommentOrLiteral = (): boolean => {
     const ch = source[i];
     const next = source[i + 1];
+    if ((i === 0 || source[i - 1] === '\n') && (ch === ' ' || ch === '\t' || ch === '#')) {
+      let k = i;
+      while (k < n && (source[k] === ' ' || source[k] === '\t')) {
+        k++;
+      }
+      if (source[k] === '#') {
+        const rest = source.slice(k, Math.min(n, k + 32));
+        if (/^#\s*(?:region|endregion|error|warning|pragma|line|nullable)\b/.test(rest)) {
+          while (i < n && source[i] !== '\n' && source[i] !== '\r') {
+            pushMasked(1);
+          }
+          return true;
+        }
+      }
+    }
     if (ch === '/' && next === '/') {
       pushMasked(2);
       while (i < n && source[i] !== '\n') {
@@ -322,16 +343,82 @@ export function maskCSharpCommentsAndStrings(source: string): string {
   return out.join('');
 }
 
+function skipBalancedDelimited(text: string, start: number, openCh: string, closeCh: string): number {
+  if (text[start] !== openCh) return start;
+  let depth = 0;
+  for (let i = start; i < text.length; i++) {
+    if (text[i] === openCh) depth++;
+    else if (text[i] === closeCh) {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
 export function findEnclosingClassContext(sourceText: string, cursorOffset: number): ClassContextInfo | null {
   const masked = maskCSharpCommentsAndStrings(sourceText);
-  const classRegex = /\bclass\s+([A-Za-z_][A-Za-z0-9_]*)(?:<[^>]+>)?(?:\s*:\s*([^{]+))?\s*\{/g;
+  const classHeaderRegex = /\bclass\s+([A-Za-z_][A-Za-z0-9_]*)/g;
   let match: RegExpExecArray | null;
   let best: ClassContextInfo | null = null;
 
-  while ((match = classRegex.exec(masked)) !== null) {
+  while ((match = classHeaderRegex.exec(masked)) !== null) {
     const className = match[1];
-    const baseListRaw = match[2] ?? '';
-    const openBraceOffset = match.index + match[0].length - 1;
+    let pos = match.index + match[0].length;
+    while (pos < masked.length && /\s/.test(masked[pos])) pos++;
+
+    // Optional generic type parameters: <T, U>
+    if (masked[pos] === '<') {
+      const afterGenerics = skipBalancedDelimited(masked, pos, '<', '>');
+      if (afterGenerics < 0) continue;
+      pos = afterGenerics;
+      while (pos < masked.length && /\s/.test(masked[pos])) pos++;
+    }
+
+    // Optional C# 12 primary constructor parameter list: (int x, ...)
+    if (masked[pos] === '(') {
+      const afterParams = skipBalancedDelimited(masked, pos, '(', ')');
+      if (afterParams < 0) continue;
+      pos = afterParams;
+      while (pos < masked.length && /\s/.test(masked[pos])) pos++;
+    }
+
+    // Optional base type list `: BaseA, IB` and/or generic `where` constraints
+    let baseListRaw = '';
+    if (masked[pos] === ':') {
+      pos++;
+      const baseStart = pos;
+      let angleDepth = 0;
+      let parenDepth = 0;
+      while (pos < masked.length) {
+        const c = masked[pos];
+        if (c === '<') angleDepth++;
+        else if (c === '>') angleDepth = Math.max(0, angleDepth - 1);
+        else if (c === '(') parenDepth++;
+        else if (c === ')') parenDepth = Math.max(0, parenDepth - 1);
+        else if (angleDepth === 0 && parenDepth === 0) {
+          if (c === '{' || c === ';') break;
+          if (
+            c === 'w' &&
+            masked.slice(pos, pos + 5) === 'where' &&
+            (pos === baseStart || /\s/.test(masked[pos - 1])) &&
+            /\s/.test(masked[pos + 5] ?? '')
+          ) {
+            break;
+          }
+        }
+        pos++;
+      }
+      baseListRaw = masked.slice(baseStart, pos);
+    }
+
+    // Skip any `where T : ...` constraints up to `{`
+    while (pos < masked.length && masked[pos] !== '{' && masked[pos] !== ';') {
+      pos++;
+    }
+    if (masked[pos] !== '{') continue;
+
+    const openBraceOffset = pos;
     let depth = 0;
     let closeBraceOffset = masked.length - 1;
     for (let i = openBraceOffset; i < masked.length; i++) {

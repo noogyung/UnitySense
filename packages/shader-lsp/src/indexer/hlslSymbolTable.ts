@@ -1,4 +1,5 @@
 import type { HlslSymbolEntry, ShaderPropertyEntry } from '../../../extension/src/contracts/index.ts';
+import { blankShaderCommentsPreservingLayout } from '../parser/shaderLexer.ts';
 import {
   extractVirtualHlslDocument,
   type ShaderCodeBlock,
@@ -173,53 +174,30 @@ const CONTROL_KEYWORDS = new Set([
   'typedef',
 ]);
 
-function blankCommentsPreservingLayout(text: string): string {
-  const chars = text.split('');
-  let i = 0;
+function findMatchingParen(text: string, openParenIndex: number): number {
+  let depth = 0;
   let inString = false;
-  while (i < text.length) {
+  for (let i = openParenIndex; i < text.length; i++) {
     const ch = text[i];
-    const next = text[i + 1];
     if (inString) {
       if (ch === '\\') {
-        i += 2;
-        continue;
+        i++;
+      } else if (ch === '"') {
+        inString = false;
       }
-      if (ch === '"') inString = false;
-      i++;
       continue;
     }
     if (ch === '"') {
       inString = true;
-      i++;
       continue;
     }
-    if (ch === '/' && next === '/') {
-      while (i < text.length && text[i] !== '\n') {
-        if (text[i] !== '\r') chars[i] = ' ';
-        i++;
-      }
-      continue;
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i;
     }
-    if (ch === '/' && next === '*') {
-      chars[i] = ' ';
-      chars[i + 1] = ' ';
-      i += 2;
-      while (i < text.length) {
-        if (text[i] === '*' && text[i + 1] === '/') {
-          chars[i] = ' ';
-          chars[i + 1] = ' ';
-          i += 2;
-          break;
-        }
-        if (text[i] !== '\n' && text[i] !== '\r') chars[i] = ' ';
-        i++;
-      }
-      continue;
-    }
-    i++;
   }
-  return chars.join('');
+  return -1;
 }
 
 function computeLineStarts(text: string): number[] {
@@ -429,8 +407,8 @@ export function parseHlslSymbols(
   const extracted = extractVirtualHlslDocument(sourceText, filePath);
   const prepassRes = prepass.preprocess(extracted.virtualHlsl, uri);
   const normalized = prepassRes.normalizedText;
-  const cleanNormalized = blankCommentsPreservingLayout(normalized);
-  const cleanOriginal = blankCommentsPreservingLayout(extracted.virtualHlsl);
+  const cleanNormalized = blankShaderCommentsPreservingLayout(normalized);
+  const cleanOriginal = blankShaderCommentsPreservingLayout(extracted.virtualHlsl);
 
   const rawLines = sourceText.split(/\r?\n/);
   const cleanOrigLines = cleanOriginal.split(/\r?\n/);
@@ -584,31 +562,44 @@ export function parseHlslSymbols(
 
   // 3. Parse functions (definitions & declarations, including multi-line headers & attributes)
   const blockContainerRanges = [...structRanges, ...cbufferRanges];
-  const fnRegex =
-    /(?:^|\n)[ \t]*(?:\[[^\]]*\]\s*)*(?:(?:inline|static|extern)\s+)*([A-Za-z_][A-Za-z0-9_<>]*)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*(?::\s*[A-Za-z0-9_]+)?\s*(\{|;)/g;
+  const fnHeaderRegex =
+    /(?:^|\n)[ \t]*(?:\[[^\]]*\][ \t\r\n]*)*(?:(?:inline|static|extern)[ \t]+)*([A-Za-z_][A-Za-z0-9_<>]*)[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(/g;
   const fnBodyRanges: Array<{ start: number; end: number }> = [];
-  let fnMatch: RegExpExecArray | null;
-  while ((fnMatch = fnRegex.exec(cleanNormalized)) !== null) {
-    const returnType = fnMatch[1].trim();
-    const fnName = fnMatch[2].trim();
-    const rawParamsText = fnMatch[3];
-    const rawParams = rawParamsText.trim();
-    const terminator = fnMatch[4];
+  let fnHeaderMatch: RegExpExecArray | null;
+  while ((fnHeaderMatch = fnHeaderRegex.exec(cleanNormalized)) !== null) {
+    const returnType = fnHeaderMatch[1].trim();
+    const fnName = fnHeaderMatch[2].trim();
     if (CONTROL_KEYWORDS.has(returnType) || CONTROL_KEYWORDS.has(fnName)) continue;
 
     // Skip matches inside struct or cbuffer blocks
     const inBlock = blockContainerRanges.some(
-      (r) => fnMatch!.index >= r.start && fnMatch!.index <= r.end,
+      (r) => fnHeaderMatch!.index >= r.start && fnHeaderMatch!.index <= r.end,
     );
     if (inBlock) continue;
 
-    const returnInMatch = fnMatch[0].indexOf(returnType);
+    const openParenOffset = fnHeaderMatch.index + fnHeaderMatch[0].length - 1;
+    const closeParenOffset = findMatchingParen(cleanNormalized, openParenOffset);
+    if (closeParenOffset < 0) continue;
+
+    const afterParenMatch = /^\s*(?::\s*[A-Za-z0-9_]+)?\s*(\{|;)/.exec(
+      cleanNormalized.slice(closeParenOffset + 1, closeParenOffset + 256),
+    );
+    if (!afterParenMatch) {
+      fnHeaderRegex.lastIndex = closeParenOffset + 1;
+      continue;
+    }
+
+    const terminator = afterParenMatch[1];
+    const rawParamsText = cleanNormalized.slice(openParenOffset + 1, closeParenOffset);
+    const rawParams = rawParamsText.trim();
+
+    const returnInMatch = fnHeaderMatch[0].indexOf(returnType);
     const nameInMatch = findIdentifierColumn(
-      fnMatch[0],
+      fnHeaderMatch[0],
       fnName,
       returnInMatch >= 0 ? returnInMatch + returnType.length : 0,
     );
-    const nameOffset = fnMatch.index + (nameInMatch >= 0 ? nameInMatch : 0);
+    const nameOffset = fnHeaderMatch.index + (nameInMatch >= 0 ? nameInMatch : 0);
     const fnPos = offsetToLineCol(normStarts, nameOffset);
     const origLine = rawLines[fnPos.line] ?? '';
     const origCleanLine = cleanOrigLines[fnPos.line] ?? origLine;
@@ -631,17 +622,16 @@ export function parseHlslSymbols(
     });
 
     if (terminator === '{') {
-      const openBraceIdx = fnMatch.index + fnMatch[0].length - 1;
+      const openBraceIdx = closeParenOffset + 1 + afterParenMatch[0].length - 1;
       const closeBraceIdx = findMatchingBrace(cleanNormalized, openBraceIdx);
-      fnBodyRanges.push({ start: fnMatch.index, end: closeBraceIdx });
+      fnBodyRanges.push({ start: fnHeaderMatch.index, end: closeBraceIdx });
+      fnHeaderRegex.lastIndex = closeBraceIdx + 1;
 
-      const startPos = offsetToLineCol(normStarts, fnMatch.index);
+      const startPos = offsetToLineCol(normStarts, fnHeaderMatch.index);
       const endPos = offsetToLineCol(normStarts, closeBraceIdx);
       const scopeVars = new Map<string, string>();
       const scopeDecls = new Map<string, LocalVarDeclaration>();
 
-      const openParenInMatch = fnMatch[0].indexOf('(', nameInMatch + fnName.length);
-      const openParenOffset = fnMatch.index + openParenInMatch;
       for (const { segment: rawPart, offset: relPartOffset } of splitTopLevelCommas(rawParamsText)) {
         const partStart = openParenOffset + 1 + relPartOffset;
         const withoutDefault = rawPart.split('=')[0].split(':')[0];
@@ -672,22 +662,144 @@ export function parseHlslSymbols(
 
       const bodySlice = cleanNormalized.slice(openBraceIdx + 1, closeBraceIdx);
 
-      // Parse `for (int i = 0; ...)` loop header variable declarations
+      interface BlockScopeNode {
+        startOffset: number;
+        endOffset: number;
+        startLine: number;
+        endLine: number;
+        variables: Map<string, string>;
+        declarations: Map<string, LocalVarDeclaration>;
+        parent: BlockScopeNode | null;
+      }
+
+      const rootNode: BlockScopeNode = {
+        startOffset: openBraceIdx,
+        endOffset: closeBraceIdx,
+        startLine: startPos.line,
+        endLine: endPos.line,
+        variables: scopeVars,
+        declarations: scopeDecls,
+        parent: null,
+      };
+      const fnScopes: BlockScopeNode[] = [rootNode];
+
+      // Collect nested `{ ... }` block scopes inside the function body
+      const braceOpenStack: number[] = [];
+      let inBodyStr = false;
+      for (let idx = openBraceIdx + 1; idx < closeBraceIdx; idx++) {
+        const ch = cleanNormalized[idx];
+        if (inBodyStr) {
+          if (ch === '\\') idx++;
+          else if (ch === '"') inBodyStr = false;
+          continue;
+        }
+        if (ch === '"') {
+          inBodyStr = true;
+          continue;
+        }
+        if (ch === '{') {
+          braceOpenStack.push(idx);
+        } else if (ch === '}' && braceOpenStack.length > 0) {
+          const blkOpen = braceOpenStack.pop()!;
+          const blkStartPos = offsetToLineCol(normStarts, blkOpen);
+          const blkEndPos = offsetToLineCol(normStarts, idx);
+          fnScopes.push({
+            startOffset: blkOpen,
+            endOffset: idx,
+            startLine: blkStartPos.line,
+            endLine: blkEndPos.line,
+            variables: new Map(),
+            declarations: new Map(),
+            parent: null,
+          });
+        }
+      }
+
+      // Link parent pointers by smallest enclosing offset range
+      fnScopes.sort((a, b) => (a.endOffset - a.startOffset) - (b.endOffset - b.startOffset));
+      for (const node of fnScopes) {
+        if (node === rootNode) continue;
+        node.parent =
+          fnScopes.find(
+            (cand) =>
+              cand !== node &&
+              cand.startOffset <= node.startOffset &&
+              cand.endOffset >= node.endOffset,
+          ) ?? rootNode;
+      }
+
+      const findEnclosingScope = (absOffset: number): BlockScopeNode => {
+        for (const node of fnScopes) {
+          if (absOffset >= node.startOffset && absOffset <= node.endOffset) {
+            return node;
+          }
+        }
+        return rootNode;
+      };
+
+      // Parse `for (int i = 0; ...)` loop header variable declarations into their loop block scope
       const forVarRegex = /\bfor\s*\(\s*(?:const\s+)?([A-Za-z_][A-Za-z0-9_<>]*)\s+([^;)]+);/g;
       let fvMatch: RegExpExecArray | null;
       while ((fvMatch = forVarRegex.exec(bodySlice)) !== null) {
         const lType = fvMatch[1];
         const declTail = fvMatch[2];
         if (CONTROL_KEYWORDS.has(lType)) continue;
+        const forAbsOffset = openBraceIdx + 1 + fvMatch.index;
+        const forOpenParen = cleanNormalized.indexOf('(', forAbsOffset);
+        const forCloseParen = forOpenParen >= 0 ? findMatchingParen(cleanNormalized, forOpenParen) : -1;
+
+        let targetScope: BlockScopeNode | null = null;
+        if (forCloseParen >= 0) {
+          let afterIdx = forCloseParen + 1;
+          while (afterIdx < closeBraceIdx && /\s/.test(cleanNormalized[afterIdx])) {
+            afterIdx++;
+          }
+          if (afterIdx < closeBraceIdx && cleanNormalized[afterIdx] === '{') {
+            targetScope = fnScopes.find((s) => s.startOffset === afterIdx) ?? null;
+            if (targetScope && forAbsOffset < targetScope.startOffset) {
+              const forStartPos = offsetToLineCol(normStarts, forAbsOffset);
+              targetScope.startOffset = forAbsOffset;
+              targetScope.startLine = Math.min(targetScope.startLine, forStartPos.line);
+            }
+          } else {
+            let pDepth = 0;
+            let stmtEnd = closeBraceIdx;
+            for (let k = afterIdx; k < closeBraceIdx; k++) {
+              const c = cleanNormalized[k];
+              if (c === '(') pDepth++;
+              else if (c === ')' && pDepth > 0) pDepth--;
+              else if (c === ';' && pDepth === 0) {
+                stmtEnd = k;
+                break;
+              }
+            }
+            const forStartPos = offsetToLineCol(normStarts, forAbsOffset);
+            const forEndPos = offsetToLineCol(normStarts, stmtEnd);
+            targetScope = {
+              startOffset: forAbsOffset,
+              endOffset: stmtEnd,
+              startLine: forStartPos.line,
+              endLine: forEndPos.line,
+              variables: new Map(),
+              declarations: new Map(),
+              parent: findEnclosingScope(forAbsOffset),
+            };
+            fnScopes.push(targetScope);
+          }
+        }
+        if (!targetScope) {
+          targetScope = findEnclosingScope(forAbsOffset);
+        }
+
         const tailStart = fvMatch[0].indexOf(declTail);
         for (const item of parseDeclaratorItems(declTail, lType)) {
-          scopeVars.set(item.name, item.type);
+          targetScope.variables.set(item.name, item.type);
           const absVarOffset = openBraceIdx + 1 + fvMatch.index + tailStart + item.relOffset;
           const lvPos = offsetToLineCol(normStarts, absVarOffset);
           const origVarLine = rawLines[lvPos.line] ?? '';
           const cleanVarLine = cleanOrigLines[lvPos.line] ?? origVarLine;
           const varCol = findIdentifierColumn(cleanVarLine, item.name, 0, lvPos.column);
-          scopeDecls.set(item.name, {
+          targetScope.declarations.set(item.name, {
             type: item.type,
             line: lvPos.line,
             column: varCol >= 0 ? varCol : lvPos.column,
@@ -705,15 +817,17 @@ export function parseHlslSymbols(
         const lType = lvMatch[1];
         const declTail = lvMatch[2];
         if (CONTROL_KEYWORDS.has(lType) || lType === 'return' || lType === 'case') continue;
+        const absMatchOffset = openBraceIdx + 1 + lvMatch.index;
+        const targetScope = findEnclosingScope(absMatchOffset);
         const tailStart = lvMatch[0].indexOf(declTail);
         for (const item of parseDeclaratorItems(declTail, lType)) {
-          scopeVars.set(item.name, item.type);
+          targetScope.variables.set(item.name, item.type);
           const absVarOffset = openBraceIdx + 1 + lvMatch.index + tailStart + item.relOffset;
           const lvPos = offsetToLineCol(normStarts, absVarOffset);
           const origVarLine = rawLines[lvPos.line] ?? '';
           const cleanVarLine = cleanOrigLines[lvPos.line] ?? origVarLine;
           const varCol = findIdentifierColumn(cleanVarLine, item.name, 0, lvPos.column);
-          scopeDecls.set(item.name, {
+          targetScope.declarations.set(item.name, {
             type: item.type,
             line: lvPos.line,
             column: varCol >= 0 ? varCol : lvPos.column,
@@ -723,12 +837,37 @@ export function parseHlslSymbols(
         }
       }
 
-      localVarScopes.push({
-        startLine: startPos.line,
-        endLine: endPos.line,
-        variables: scopeVars,
-        declarations: scopeDecls,
-      });
+      // Propagate outer scope declarations into inner scopes (outer-to-inner) while keeping inner shadows
+      const outerToInner = [...fnScopes].sort(
+        (a, b) => (b.endOffset - b.startOffset) - (a.endOffset - a.startOffset),
+      );
+      for (const node of outerToInner) {
+        if (!node.parent) continue;
+        const mergedVars = new Map(node.parent.variables);
+        for (const [k, v] of node.variables) mergedVars.set(k, v);
+        node.variables = mergedVars;
+
+        const mergedDecls = new Map(node.parent.declarations);
+        for (const [k, v] of node.declarations) mergedDecls.set(k, v);
+        node.declarations = mergedDecls;
+      }
+
+      // Push scopes innermost-first so `.find(s => line >= s.startLine && line <= s.endLine)` hits innermost scope
+      const innerToOuter = [...fnScopes].sort(
+        (a, b) =>
+          (a.endLine - a.startLine) - (b.endLine - b.startLine) ||
+          (a.endOffset - a.startOffset) - (b.endOffset - b.startOffset),
+      );
+      for (const node of innerToOuter) {
+        localVarScopes.push({
+          startLine: node.startLine,
+          endLine: node.endLine,
+          variables: node.variables,
+          declarations: node.declarations,
+        });
+      }
+    } else {
+      fnHeaderRegex.lastIndex = closeParenOffset + 1;
     }
   }
 

@@ -158,7 +158,11 @@ function findPerfCriticalMethodBlocks(maskedLines: string[]): BraceBlock[] {
   return blocks;
 }
 
-function findAttributedBlocks(maskedLines: string[], attrPattern: RegExp): BraceBlock[] {
+function findAttributedBlocks(
+  maskedLines: string[],
+  attrPattern: RegExp,
+  skipClassDeclarations = false,
+): BraceBlock[] {
   const blocks: BraceBlock[] = [];
   for (let i = 0; i < maskedLines.length; i++) {
     const line = maskedLines[i] ?? '';
@@ -177,12 +181,250 @@ function findAttributedBlocks(maskedLines: string[], attrPattern: RegExp): Brace
     }
 
     if (openLine !== -1) {
+      if (skipClassDeclarations) {
+        const headerChunks: string[] = [];
+        for (let h = i; h <= openLine; h++) {
+          const ln = maskedLines[h] ?? '';
+          headerChunks.push(h === openLine ? ln.slice(0, openCol) : ln);
+        }
+        if (/\bclass\s+[A-Za-z_]/.test(headerChunks.join(' '))) {
+          continue;
+        }
+      }
       const endLine = findMatchingBraceEndLine(maskedLines, openLine, openCol);
       blocks.push({ startLine: openLine, endLine, headerName: 'BurstCompile' });
       i = endLine;
     }
   }
   return blocks;
+}
+
+function findInterpolatedStringStarts(source: string): Map<number, Array<{ col: number; length: number }>> {
+  const result = new Map<number, Array<{ col: number; length: number }>>();
+  let i = 0;
+  let line = 0;
+  let col = 0;
+  const n = source.length;
+
+  const advance = (count: number): void => {
+    for (let k = 0; k < count && i < n; k++) {
+      if (source[i] === '\n') {
+        line++;
+        col = 0;
+      } else {
+        col++;
+      }
+      i++;
+    }
+  };
+
+  const record = (startLine: number, startCol: number, length: number): void => {
+    let arr = result.get(startLine);
+    if (!arr) {
+      arr = [];
+      result.set(startLine, arr);
+    }
+    arr.push({ col: startCol, length });
+  };
+
+  const scanHole = (closingBraceCount: number): void => {
+    let innerBraceDepth = 0;
+    while (i < n) {
+      if (innerBraceDepth === 0 && source[i] === '}') {
+        let closeRun = 0;
+        while (closeRun < closingBraceCount && source[i + closeRun] === '}') {
+          closeRun++;
+        }
+        if (closeRun === closingBraceCount) {
+          advance(closingBraceCount);
+          return;
+        }
+      }
+      if (source[i] === '\\' && (source[i + 1] === '"' || source[i + 1] === "'")) {
+        advance(2);
+        continue;
+      }
+      if (trySkipCommentOrString()) {
+        continue;
+      }
+      if (source[i] === '{') {
+        innerBraceDepth++;
+        advance(1);
+        continue;
+      }
+      if (source[i] === '}' && innerBraceDepth > 0) {
+        innerBraceDepth--;
+        advance(1);
+        continue;
+      }
+      advance(1);
+    }
+  };
+
+  const trySkipCommentOrString = (): boolean => {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === '/' && next === '/') {
+      advance(2);
+      while (i < n && source[i] !== '\n') advance(1);
+      return true;
+    }
+    if (ch === '/' && next === '*') {
+      advance(2);
+      while (i < n) {
+        if (source[i] === '*' && source[i + 1] === '/') {
+          advance(2);
+          break;
+        }
+        advance(1);
+      }
+      return true;
+    }
+
+    let dollarCount = 0;
+    while (i + dollarCount < n && source[i + dollarCount] === '$') dollarCount++;
+    if (source[i + dollarCount] === '"') {
+      let quoteCount = 0;
+      while (i + dollarCount + quoteCount < n && source[i + dollarCount + quoteCount] === '"') quoteCount++;
+      if (quoteCount >= 3) {
+        if (dollarCount > 0) {
+          record(line, col, dollarCount + quoteCount);
+        }
+        advance(dollarCount + quoteCount);
+        while (i < n) {
+          if (source[i] === '"') {
+            let runLen = 0;
+            while (source[i + runLen] === '"') runLen++;
+            advance(runLen);
+            if (runLen >= quoteCount) break;
+            continue;
+          }
+          if (dollarCount > 0 && source[i] === '{') {
+            let openRun = 0;
+            while (source[i + openRun] === '{') openRun++;
+            advance(openRun);
+            if (openRun >= dollarCount) {
+              scanHole(dollarCount);
+            }
+            continue;
+          }
+          advance(1);
+        }
+        return true;
+      }
+    }
+
+    if ((ch === '@' && next === '$' && source[i + 2] === '"') || (ch === '$' && next === '@' && source[i + 2] === '"')) {
+      record(line, col, 3);
+      advance(3);
+      while (i < n) {
+        if (source[i] === '"' && source[i + 1] === '"') {
+          advance(2);
+          continue;
+        }
+        if (source[i] === '"') {
+          advance(1);
+          break;
+        }
+        if (source[i] === '{') {
+          if (source[i + 1] === '{') {
+            advance(2);
+            continue;
+          }
+          advance(1);
+          scanHole(1);
+          continue;
+        }
+        advance(1);
+      }
+      return true;
+    }
+
+    if (ch === '$' && next === '"') {
+      record(line, col, 2);
+      advance(2);
+      while (i < n) {
+        if (source[i] === '\\' && i + 1 < n) {
+          advance(2);
+          continue;
+        }
+        if (source[i] === '"') {
+          advance(1);
+          break;
+        }
+        if (source[i] === '{') {
+          if (source[i + 1] === '{') {
+            advance(2);
+            continue;
+          }
+          advance(1);
+          scanHole(1);
+          continue;
+        }
+        advance(1);
+      }
+      return true;
+    }
+
+    if (ch === '@' && next === '"') {
+      advance(2);
+      while (i < n) {
+        if (source[i] === '"' && source[i + 1] === '"') {
+          advance(2);
+          continue;
+        }
+        if (source[i] === '"') {
+          advance(1);
+          break;
+        }
+        advance(1);
+      }
+      return true;
+    }
+
+    if (ch === '"') {
+      advance(1);
+      while (i < n) {
+        if (source[i] === '\\' && i + 1 < n) {
+          advance(2);
+          continue;
+        }
+        if (source[i] === '"') {
+          advance(1);
+          break;
+        }
+        advance(1);
+      }
+      return true;
+    }
+
+    if (ch === "'") {
+      advance(1);
+      while (i < n) {
+        if (source[i] === '\n' || source[i] === '\r') break;
+        if (source[i] === '\\' && i + 1 < n) {
+          if (source[i + 1] === '\n' || source[i + 1] === '\r') break;
+          advance(2);
+          continue;
+        }
+        if (source[i] === "'") {
+          advance(1);
+          break;
+        }
+        advance(1);
+      }
+      return true;
+    }
+
+    return false;
+  };
+
+  while (i < n) {
+    if (!trySkipCommentOrString()) {
+      advance(1);
+    }
+  }
+  return result;
 }
 
 function makeDiag(
@@ -222,29 +464,36 @@ export async function collectUnityCSharpDiagnostics(
   const maskedLines = maskedText.split(/\r?\n/);
   const projectDefines = projectRoot ? collectCSharpProjectDefines(projectRoot, fsPath) : undefined;
   const inactiveRanges = evaluateCSharpInactiveRanges(text, projectDefines);
+  const inactiveLineSet = new Set<number>();
   for (const r of inactiveRanges) {
     for (let ln = r.startLine; ln <= r.endLine && ln < maskedLines.length; ln++) {
       maskedLines[ln] = ' '.repeat(maskedLines[ln].length);
+      inactiveLineSet.add(ln);
     }
   }
+  const activeMaskedText = maskedLines.join('\n');
   const diags: vscode.Diagnostic[] = [];
 
   const isInEditorFolder = /[\\/]Editor[\\/]/i.test(fsPath);
   const editorClassMatch =
     /\bclass\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:UnityEditor(?:\.[A-Za-z0-9_]+)*\.)?(ShaderGUI|BaseShaderGUI|Editor|EditorWindow|PropertyDrawer|MaterialPropertyDrawer)\b/.exec(
-      maskedText,
+      activeMaskedText,
     );
   const isEditorScript = isInEditorFolder || editorClassMatch !== null;
+  const hasUnityEditorGuard = lines.some((ln) => {
+    const clean = ln.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/, '').trim();
+    return /^#\s*(?:if|elif)\b/.test(clean) && /\bUNITY_EDITOR\b/.test(clean.replace(/!\s*UNITY_EDITOR\b/g, ''));
+  });
 
   if (
     /[\\/]Assets[\\/]/i.test(fsPath) &&
     !isInEditorFolder &&
     editorClassMatch !== null &&
-    !/#\s*if\b[^\r\n]*\bUNITY_EDITOR\b/.test(text)
+    !hasUnityEditorGuard
   ) {
     const baseTypeName = editorClassMatch[2];
     const matchIdx = editorClassMatch.index;
-    const prefix = maskedText.slice(0, matchIdx);
+    const prefix = activeMaskedText.slice(0, matchIdx);
     const lastNl = prefix.lastIndexOf('\n');
     const lineNum = prefix.split('\n').length - 1;
     const colNum = lastNl < 0 ? matchIdx : matchIdx - lastNl - 1;
@@ -282,7 +531,8 @@ export async function collectUnityCSharpDiagnostics(
   }
 
   const perfBlocks = findPerfCriticalMethodBlocks(maskedLines);
-  const perfApiRe = /\b(GetComponent(?:InChildren|InParent)?s?(?:\s*<[^>]+>)?\s*\(|TryGetComponent(?:\s*<[^>]+>)?\s*\(|FindObject(?:s)?OfType(?:\s*<[^>]+>)?\s*\(|GameObject\.Find\s*\(|Camera\.main\b)/g;
+  const perfApiRe =
+    /(?<!\.)\b(?:(?:this\s*\.\s*)?(?:(?:gameObject|transform)\s*\.\s*)?)?(GetComponent(?:InChildren|InParent)?s?(?:\s*<[^>]+>)?\s*\()|\b(FindObject(?:s)?OfType(?:\s*<[^>]+>)?\s*\(|Find(?:First|Any)?Objects?ByType(?:\s*<[^>]+>)?\s*\(|GameObject\.Find\s*\(|Camera\.main\b)/g;
 
   for (const block of perfBlocks) {
     for (let l = block.startLine; l <= block.endLine; l++) {
@@ -291,11 +541,13 @@ export async function collectUnityCSharpDiagnostics(
       perfApiRe.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = perfApiRe.exec(mLine)) !== null) {
-        const apiName = m[1].replace(/\s*\($/, '').trim();
+        const rawApi = m[1] ?? m[2] ?? '';
+        const apiName = rawApi.replace(/\s*\($/, '').trim();
+        const col = m.index + m[0].indexOf(rawApi);
         diags.push(
           makeDiag(
             l,
-            m.index,
+            col,
             apiName.length,
             `[UnitySense] 성능 민감 컨텍스트(${block.headerName})에서 캐싱되지 않은 '${apiName}' 호출이 감지되었습니다. Awake()에서 참조를 캐싱하세요.`,
             vscode.DiagnosticSeverity.Warning,
@@ -336,9 +588,27 @@ export async function collectUnityCSharpDiagnostics(
       while ((sm = shaderOrAnimMethodRe.exec(rawLine)) !== null) {
         // Ensure the method call itself is not inside a comment/string
         if ((mLine[sm.index] ?? ' ') === ' ') continue;
+        const beforeCall = mLine.slice(0, sm.index);
+        const recvMatch = /([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*$/.exec(beforeCall);
+        const receiver = recvMatch ? recvMatch[1] : '';
+        if (
+          receiver === 'PlayerPrefs' ||
+          receiver === 'EditorPrefs' ||
+          receiver === 'AudioMixer' ||
+          /mixer/i.test(receiver)
+        ) {
+          continue;
+        }
         const methodName = sm[1];
         const literal = sm[2];
-        const isAnim = methodName === 'SetTrigger' || methodName === 'ResetTrigger' || methodName === 'SetBool' || methodName === 'GetBool' || methodName === 'SetInteger' || methodName === 'GetInteger';
+        const isAnim =
+          methodName === 'SetTrigger' ||
+          methodName === 'ResetTrigger' ||
+          methodName === 'SetBool' ||
+          methodName === 'GetBool' ||
+          methodName === 'SetInteger' ||
+          methodName === 'GetInteger' ||
+          ((methodName === 'SetFloat' || methodName === 'GetFloat') && /anim/i.test(receiver));
         const helper = isAnim ? 'Animator.StringToHash' : 'Shader.PropertyToID';
         diags.push(
           makeDiag(
@@ -426,9 +696,10 @@ export async function collectUnityCSharpDiagnostics(
   }
 
   // 4. UB2001~UB2004: [BurstCompile] checks (only executed if the file contains [BurstCompile])
-  if (/\[\s*BurstCompile\b/.test(maskedText)) {
-    const burstBlocks = findAttributedBlocks(maskedLines, /\[\s*BurstCompile\b/);
-    const discardBlocks = findAttributedBlocks(maskedLines, /\[\s*BurstDiscard\b/);
+  if (/\[\s*BurstCompile\b/.test(activeMaskedText)) {
+    const burstBlocks = findAttributedBlocks(maskedLines, /\[\s*BurstCompile\b/, true);
+    const discardBlocks = findAttributedBlocks(maskedLines, /\[\s*BurstDiscard\b/, false);
+    const interpolatedStarts = findInterpolatedStringStarts(text);
     const isInDiscard = (line: number) =>
       discardBlocks.some((db) => line >= db.startLine && line <= db.endLine);
 
@@ -449,16 +720,14 @@ export async function collectUnityCSharpDiagnostics(
 
     const exceptionRe = /\b(try|catch|throw)\b/g;
     const managedStringRe = /\bstring\b|\bString\b/g;
-    const interpolatedStringRe = /\$@?"/g;
     const newTypeRe = /\bnew\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*(?:\(|\{|\[)/g;
     const castTypeRe = /\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*[A-Za-z_(]/g;
     const declTypeRe = /^\s*(?:(?:public|private|protected|internal|readonly|static)\s+)*([A-Za-z_][A-Za-z0-9_]*)(?:<[^>]+>)?\s+[A-Za-z_][A-Za-z0-9_]*\s*[;=,)]/;
 
     for (const block of burstBlocks) {
       for (let l = block.startLine; l <= block.endLine; l++) {
-        if (isInDiscard(l)) continue;
+        if (isInDiscard(l) || inactiveLineSet.has(l)) continue;
         const mLine = maskedLines[l] ?? '';
-        const rawLine = lines[l] ?? '';
 
         // UB2004: try/catch/throw
         exceptionRe.lastIndex = 0;
@@ -491,16 +760,13 @@ export async function collectUnityCSharpDiagnostics(
             ),
           );
         }
-        interpolatedStringRe.lastIndex = 0;
-        let ism: RegExpExecArray | null;
-        while ((ism = interpolatedStringRe.exec(rawLine)) !== null) {
-          if ((mLine[ism.index] ?? ' ') === ' ') continue;
+        for (const interp of interpolatedStarts.get(l) ?? []) {
           diags.push(
             makeDiag(
               l,
-              ism.index,
-              ism[0].length,
-              `[UnitySense] [BurstCompile] 컨텍스트 내부에서 문자열 보간($\"...\")은 허용되지 않습니다.`,
+              interp.col,
+              interp.length,
+              `[UnitySense] [BurstCompile] 컨텍스트 내부에서 문자열 보간($"...")은 허용되지 않습니다.`,
               vscode.DiagnosticSeverity.Error,
               'UB2003',
             ),

@@ -13,6 +13,7 @@ interface CachedProjectDefines {
 }
 
 const CACHE_TTL_MS = 5000;
+const MAX_PROJECT_DEFINES_CACHE_ENTRIES = 100;
 const projectDefinesCache = new Map<string, CachedProjectDefines>();
 
 export function invalidateCSharpProjectDefinesCache(): void {
@@ -79,10 +80,14 @@ export function collectCSharpProjectDefines(projectRoot: string, filePath?: stri
   const now = Date.now();
   const cached = projectDefinesCache.get(cacheKey);
   if (cached && cached.expiresAt > now) {
+    // Refresh LRU order
+    projectDefinesCache.delete(cacheKey);
+    projectDefinesCache.set(cacheKey, cached);
     return new Set(cached.defines);
   }
 
   const defines = new Set<string>();
+  let hasCsprojDefines = false;
 
   // 1. Root .csproj files
   try {
@@ -105,21 +110,26 @@ export function collectCSharpProjectDefines(projectRoot: string, filePath?: stri
 
     if (matchedCsprojContent) {
       parseCsprojDefines(matchedCsprojContent, defines);
+      hasCsprojDefines = defines.size > 0;
     } else {
       for (const csproj of csprojFiles) {
         const content = readTextSafe(csproj);
         if (content) parseCsprojDefines(content, defines);
       }
+      hasCsprojDefines = defines.size > 0;
     }
   } catch {
     // ignore missing projectRoot
   }
 
-  // 2. ProjectSettings/ProjectSettings.asset
-  const psPath = path.join(projectRoot, 'ProjectSettings', 'ProjectSettings.asset');
-  const psContent = readTextSafe(psPath);
-  if (psContent) {
-    parseProjectSettingsDefines(psContent, defines);
+  // 2. ProjectSettings/ProjectSettings.asset (fallback only when no .csproj defines exist,
+  //    to avoid merging conflicting multi-platform defines such as UNITY_ANDROID + UNITY_IOS)
+  if (!hasCsprojDefines) {
+    const psPath = path.join(projectRoot, 'ProjectSettings', 'ProjectSettings.asset');
+    const psContent = readTextSafe(psPath);
+    if (psContent) {
+      parseProjectSettingsDefines(psContent, defines);
+    }
   }
 
   // 3. Assets/csc.rsp & Assets/mcs.rsp
@@ -130,6 +140,14 @@ export function collectCSharpProjectDefines(projectRoot: string, filePath?: stri
     }
   }
 
+  if (projectDefinesCache.has(cacheKey)) {
+    projectDefinesCache.delete(cacheKey);
+  } else if (projectDefinesCache.size >= MAX_PROJECT_DEFINES_CACHE_ENTRIES) {
+    const oldestKey = projectDefinesCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      projectDefinesCache.delete(oldestKey);
+    }
+  }
   projectDefinesCache.set(cacheKey, { defines: new Set(defines), expiresAt: now + CACHE_TTL_MS });
   return defines;
 }

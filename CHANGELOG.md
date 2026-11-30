@@ -4,6 +4,29 @@ All notable changes to the **UnitySense** extension will be documented in this f
 
 ## [Unreleased]
 
+### Changed
+- **Build, Typecheck & Test Infrastructure**:
+  - Added real `typescript`, `esbuild`, `vscode-jsonrpc`, `vscode-languageserver`, `vscode-languageclient`, `fast-xml-parser`, `@types/node`, and `@types/vscode` devDependencies with architectural justification in `docs/plans/10-architecture-hardening.md`.
+  - Replaced syntax-only typecheck with real `tsc --noEmit` across all workspace `tsconfig.json` projects and bundled `shader-lsp` and `extension` with `esbuild` (externalizing `vscode`, stripping `.map`/`.pdb`/temp artifacts from VSIX).
+  - Moved test shims (`vscode`, `vitest`) from `node_modules/` into `tools/test-shims/` and updated CI workflow (`release-vsix.yml`) to run `npm ci`, full test suite, and VSIX unzip verification.
+- **Shader LSP & Extension Architecture**:
+  - Removed unexecuted `UnityBrain.Analyzers.dll` VSIX bundling and dead Roslyn diagnostic listener glue.
+  - Promoted `packages/shader-lsp/src/server.ts` to an out-of-process LSP server wired via `vscode-languageclient/node` (`shaderLspClient.ts`), with per-URI keyword tracking, 200ms validation debounce, and safe built-in include suppression when `cgIncludesPath` is unset.
+  - Decomposed `extension.ts` into `shaderFeature.ts`, `csharpFeature.ts`, `assetFeature.ts`, and `ecosystemFeature.ts` with debounced `FileSystemWatcher`s.
+  - Added `WorkspaceFileIndex` with symlink-cycle protection (`realpathSync`), `mtimeMs`-snapshot negative caching, single-pass `reachableSymbolMap` diagnostics, lazy `ShaderExplorerProvider` nodes, keyword map eviction on close, and 500-entry LRU disk cache cap.
+- **Unity Daemon & RPC Stability**:
+  - Hardened `UnityDaemonClient` (`resolveDotnetExecutable()`, graceful shutdown, `usage/findByMethods` batch RPC, non-destructive query timeout handling) and aligned `schemas/daemon-rpc.schema.json`.
+  - Hardened `RpcServer.cs` (`ParseContentLength` framing, `IDisposable`, async `index/rebuild`), `Program.cs` (background initial indexing), `UnityYamlStreamParser.cs` (user `m_*` preservation, indented block tracking), and `BinaryIndexCache.cs` (`FormatVersion = 3`, SHA-256 checksum, atomic move retry).
+
+### Fixed
+- **Safety & Environment Isolation**:
+  - Scoped `RiderHighlightingManager` strictly to `.cs` files with backup restore, serialized sync queue, and `ColorThemeKind` detection.
+  - Removed `ced-*` CSS breakout injection in `RiderGitBlameProvider`, added color sanitization, `visibleRanges` virtualization, async generation guard, 10s timeout, and SHA-256 commit hash support in `gitBlameParser.ts`.
+  - Restricted `MetaFileSyncManager` create-time `.meta` generation to safe asset types with 2500ms Unity delay and per-item error isolation; preserved JSONC comments/properties in `unityEditorIntegration.ts`; gated Unity-only Command Palette entries via `unitySense.isUnityProject`.
+- **C# & Shader Parser/Diagnostic Accuracy**:
+  - Fixed `unityEventGenerator.ts`, `csharpDiagnosticsProvider.ts`, `csharpCodeActionProvider.ts`, `csharpPreprocessorDecorator.ts`, and `codeAutoIndent.ts` accuracy edge cases and added regression tests.
+  - Added `shaderLexer.ts` UTF-16 comment blanking, balanced-parenthesis property/function scanning (fixing nested-quantifier regex risks), comment/string-aware macro prepass (`unityHlslMacroPrepass.ts`), HDRP/Built-in pipeline-aware auto-includes, DXR/Wave/Unity macro callables, `#if/#else/#endif` paren-stack snapshotting, comment/HLSL exclusion in `Fallback`/`CustomEditor` resolvers, and nested `{}`/`for` block scoping in `hlslSymbolTable.ts`.
+
 ## [1.2.1] - 2026-11-30
 
 ### Added

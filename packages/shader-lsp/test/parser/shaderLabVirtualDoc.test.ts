@@ -172,4 +172,34 @@ describe('shaderLabVirtualDoc & UnityHlslMacroPrepass', () => {
     const tagsCol = lines[5].indexOf('"Opaque"');
     expect(detectShaderLabContext(shader, 5, tagsCol, 'EmojiContext.shader')).toBe('tags');
   });
+
+  it('synthesizes both TEXTURE2D and SAMPLER on the same line, handles UNITY_DOTS_INSTANCING_START/END, and preserves half in comments/strings/identifiers', () => {
+    const prepass = new UnityHlslMacroPrepass();
+    const hlsl = [
+      'TEXTURE2D(_BaseMap); SAMPLER(sampler_BaseMap);',
+      'UNITY_DOTS_INSTANCING_START(MaterialPropertyMetadata)',
+      '    UNITY_DOTS_INSTANCED_PROP(float4, _BaseColor)',
+      'UNITY_DOTS_INSTANCING_END(MaterialPropertyMetadata)',
+      '// half comment_only = 1;',
+      'float half = 0.5;',
+      'half4 col = half4(half, 1.0, 1.0, 1.0);',
+      'const char* msg = "half real fixed";',
+    ].join('\n');
+
+    const res = prepass.preprocess(hlsl, 'file:///dots.hlsl');
+    const byName = new Map(res.synthesizedSymbols.map((s) => [s.name, s]));
+    expect(byName.get('_BaseMap')?.returnType).toBe('Texture2D');
+    expect(byName.get('sampler_BaseMap')?.returnType).toBe('SamplerState');
+    expect(byName.get('MaterialPropertyMetadata')?.kind).toBe('cbuffer');
+    expect(byName.get('_BaseColor')?.returnType).toBe('float4');
+
+    const outLines = res.normalizedText.split('\n');
+    expect(outLines[0]).toBe('Texture2D _BaseMap; SamplerState sampler_BaseMap;');
+    expect(outLines[1]).toBe('cbuffer MaterialPropertyMetadata {');
+    expect(outLines[3]).toBe('};');
+    expect(outLines[4]).toBe('// half comment_only = 1;');
+    expect(outLines[5]).toBe('float half = 0.5;');
+    expect(outLines[6]).toBe('float4 col = float4(half, 1.0, 1.0, 1.0);');
+    expect(outLines[7]).toBe('const char* msg = "half real fixed";');
+  });
 });

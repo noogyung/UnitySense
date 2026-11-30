@@ -1,4 +1,7 @@
 import type { ShaderPropertyEntry } from '../../../extension/src/contracts/index.ts';
+import { blankShaderCommentsPreservingLayout } from './shaderLexer.ts';
+
+export { blankShaderCommentsPreservingLayout };
 
 export type ShaderBlockKind = 'HLSLPROGRAM' | 'HLSLINCLUDE' | 'CGPROGRAM' | 'CGINCLUDE';
 
@@ -89,57 +92,8 @@ function matchKeywordAt(text: string, idx: number, kw: string): boolean {
   return true;
 }
 
-export function blankShaderCommentsPreservingLayout(sourceText: string): string {
-  const chars = sourceText.split('');
-  let i = 0;
-  let inString = false;
-  while (i < sourceText.length) {
-    const ch = sourceText[i];
-    const next = sourceText[i + 1];
-    if (inString) {
-      if (ch === '\\' && i + 1 < sourceText.length) {
-        i += 2;
-        continue;
-      }
-      if (ch === '"') inString = false;
-      i++;
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      i++;
-      continue;
-    }
-    if (ch === '/' && next === '/') {
-      while (i < sourceText.length && sourceText[i] !== '\n') {
-        if (sourceText[i] !== '\r') chars[i] = ' ';
-        i++;
-      }
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      chars[i] = ' ';
-      chars[i + 1] = ' ';
-      i += 2;
-      while (i < sourceText.length) {
-        if (sourceText[i] === '*' && sourceText[i + 1] === '/') {
-          chars[i] = ' ';
-          chars[i + 1] = ' ';
-          i += 2;
-          break;
-        }
-        if (sourceText[i] !== '\n' && sourceText[i] !== '\r') chars[i] = ' ';
-        i++;
-      }
-      continue;
-    }
-    i++;
-  }
-  return chars.join('');
-}
-
-export function extractShaderName(sourceText: string): string | null {
-  const cleanText = blankShaderCommentsPreservingLayout(sourceText);
+export function extractShaderName(sourceText: string, preCleanedText?: string): string | null {
+  const cleanText = preCleanedText ?? blankShaderCommentsPreservingLayout(sourceText);
   const m = /^\s*Shader\s+"([^"]+)"/m.exec(cleanText);
   return m ? m[1] : null;
 }
@@ -147,12 +101,17 @@ export function extractShaderName(sourceText: string): string | null {
 export function parseShaderProperties(
   sourceText: string,
   shaderFile = '',
+  preCleanedText?: string,
+  precomputedShaderName?: string | null,
 ): ShaderPropertyEntry[] {
-  const cleanSource = blankShaderCommentsPreservingLayout(sourceText);
+  const cleanSource = preCleanedText ?? blankShaderCommentsPreservingLayout(sourceText);
   const propHeaderMatch = /\bProperties\s*\{/g.exec(cleanSource);
   if (!propHeaderMatch) return [];
 
-  const shaderName = extractShaderName(sourceText) ?? undefined;
+  const shaderName =
+    (precomputedShaderName !== undefined
+      ? precomputedShaderName
+      : extractShaderName(sourceText, cleanSource)) ?? undefined;
   const lineStarts = computeLineStarts(sourceText);
   const blockStart = propHeaderMatch.index + propHeaderMatch[0].length;
   let depth = 1;
@@ -184,21 +143,56 @@ export function parseShaderProperties(
   }
 
   const body = cleanSource.slice(blockStart, blockEnd);
-  const propRegex =
-    /^[ \t]*((?:\[[^\]]*\]\s*)*)([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*"([^"]*)"\s*,\s*([^()]+(?:\([^()]*\)[^()]*)*)\s*\)\s*=\s*([^\r\n]+)/gm;
+  const headerRe =
+    /^[ \t]*(?:\[[^\]]*\][ \t]*)*([A-Za-z_][A-Za-z0-9_]*)[ \t]*\([ \t]*"([^"]*)"[ \t]*,/gm;
   const results: ShaderPropertyEntry[] = [];
   let match: RegExpExecArray | null;
 
-  while ((match = propRegex.exec(body)) !== null) {
-    const attrPrefix = match[1] ?? '';
-    const name = match[2];
-    const displayName = match[3];
-    const type = match[4].trim();
-    const defaultValue = match[5].trim();
-    const leadWsMatch = /^[ \t]*/.exec(match[0]);
-    const searchFrom = (leadWsMatch ? leadWsMatch[0].length : 0) + attrPrefix.length;
-    const nameInMatch = match[0].indexOf(name, searchFrom);
-    const nameOffset = blockStart + match.index + (nameInMatch >= 0 ? nameInMatch : searchFrom);
+  while ((match = headerRe.exec(body)) !== null) {
+    const name = match[1];
+    const displayName = match[2];
+    const nameIdxInMatch = match[0].lastIndexOf(name);
+    const openParenOffset = body.indexOf('(', match.index + Math.max(0, nameIdxInMatch) + name.length);
+    if (openParenOffset < 0) continue;
+
+    const typeStart = match.index + match[0].length;
+    let parenDepth = 1;
+    let inPropStr = false;
+    let closeParenOffset = -1;
+    for (let k = openParenOffset + 1; k < body.length; k++) {
+      const ch = body[k];
+      if (inPropStr) {
+        if (ch === '\\') {
+          k++;
+          continue;
+        }
+        if (ch === '"') inPropStr = false;
+        continue;
+      }
+      if (ch === '"') {
+        inPropStr = true;
+        continue;
+      }
+      if (ch === '(') {
+        parenDepth++;
+      } else if (ch === ')') {
+        parenDepth--;
+        if (parenDepth === 0) {
+          closeParenOffset = k;
+          break;
+        }
+      }
+    }
+    if (closeParenOffset < 0) continue;
+
+    const type = body.slice(typeStart, closeParenOffset).trim();
+    if (!type) continue;
+
+    const eqMatch = /^[ \t]*=[ \t]*([^\r\n]+)/.exec(body.slice(closeParenOffset + 1));
+    if (!eqMatch) continue;
+
+    const defaultValue = eqMatch[1].trim();
+    const nameOffset = blockStart + match.index + Math.max(0, nameIdxInMatch);
     const pos = offsetToPosition(lineStarts, nameOffset);
     results.push({
       name,
@@ -210,15 +204,16 @@ export function parseShaderProperties(
       line: pos.line,
       column: pos.column,
     });
+    headerRe.lastIndex = closeParenOffset + 1 + eqMatch[0].length;
   }
 
   return results;
 }
 
-export function parseShaderPragmas(hlslText: string): ShaderPragmaInfo {
+export function parseShaderPragmas(hlslText: string, preCleanedText?: string): ShaderPragmaInfo {
   const entryPoints: PragmaEntryPoint[] = [];
   const keywordGroups: PragmaKeywordGroup[] = [];
-  const cleanText = blankShaderCommentsPreservingLayout(hlslText);
+  const cleanText = preCleanedText ?? blankShaderCommentsPreservingLayout(hlslText);
   const lines = cleanText.split(/\r?\n/);
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
@@ -264,14 +259,14 @@ export function extractVirtualHlslDocument(
 ): VirtualHlslExtractionResult {
   const cleanSource = blankShaderCommentsPreservingLayout(sourceText);
   const lineStarts = computeLineStarts(sourceText);
-  const properties = parseShaderProperties(sourceText, shaderFile);
-  const shaderName = extractShaderName(sourceText);
+  const shaderName = extractShaderName(sourceText, cleanSource);
+  const properties = parseShaderProperties(sourceText, shaderFile, cleanSource, shaderName);
   const hasBlocks = /\b(HLSLPROGRAM|HLSLINCLUDE|CGPROGRAM|CGINCLUDE)\b/.test(cleanSource);
   const isShaderLab =
     /^\s*Shader\s+"/m.test(cleanSource) || hasBlocks;
 
   if (!hasBlocks) {
-    const pragmas = parseShaderPragmas(sourceText);
+    const pragmas = parseShaderPragmas(sourceText, cleanSource);
     return {
       virtualHlsl: sourceText,
       shaderName,

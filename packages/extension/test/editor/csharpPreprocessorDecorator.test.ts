@@ -73,19 +73,22 @@ describe('csharpPreprocessorDecorator', () => {
 
       fs.writeFileSync(
         path.join(tmpRoot, 'Assembly-CSharp.csproj'),
-        '<Project><PropertyGroup><DefineConstants>UNITY_6000_0;CUSTOM_PROJ_DEFINE</DefineConstants></PropertyGroup></Project>',
+        '<Project><PropertyGroup><DefineConstants>UNITY_6000_0;UNITY_IOS;CUSTOM_PROJ_DEFINE</DefineConstants></PropertyGroup></Project>',
         'utf8',
       );
       fs.writeFileSync(
         path.join(tmpRoot, 'ProjectSettings', 'ProjectSettings.asset'),
-        'scriptingDefineSymbols:\n  1: PS_DEFINE_ONE;PS_DEFINE_TWO\notherKey: 1\n',
+        'scriptingDefineSymbols:\n  1: PS_DEFINE_ONE;UNITY_ANDROID\notherKey: 1\n',
         'utf8',
       );
       fs.writeFileSync(path.join(tmpRoot, 'Assets', 'csc.rsp'), '-define:RSP_DEFINE\n', 'utf8');
 
       const defines = collectCSharpProjectDefines(tmpRoot, csPath);
       assert.equal(defines.has('CUSTOM_PROJ_DEFINE'), true);
-      assert.equal(defines.has('PS_DEFINE_ONE'), true);
+      assert.equal(defines.has('UNITY_IOS'), true);
+      // When .csproj defines exist, conflicting platform defines from ProjectSettings.asset must NOT be merged
+      assert.equal(defines.has('UNITY_ANDROID'), false);
+      assert.equal(defines.has('PS_DEFINE_ONE'), false);
       assert.equal(defines.has('RSP_DEFINE'), true);
 
       const doc = vscode.__mock.createTextDocument(vscode.Uri.file(csPath), csSource, 'csharp');
@@ -172,6 +175,28 @@ describe('csharpPreprocessorDecorator', () => {
       decorator.dispose();
     } finally {
       winWithTheme.activeColorTheme = prevTheme;
+    }
+  });
+
+  it('falls back to ProjectSettings.asset when no .csproj exists and bounds projectDefinesCache', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'unitysense-csfallback-'));
+    try {
+      fs.mkdirSync(path.join(tmpRoot, 'ProjectSettings'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpRoot, 'ProjectSettings', 'ProjectSettings.asset'),
+        'scriptingDefineSymbols:\n  1: PS_FALLBACK_DEFINE\notherKey: 1\n',
+        'utf8',
+      );
+      const defines = collectCSharpProjectDefines(tmpRoot, path.join(tmpRoot, 'Assets', 'Test.cs'));
+      assert.equal(defines.has('PS_FALLBACK_DEFINE'), true);
+
+      // Exercise > 100 cache entries to verify LRU eviction works cleanly
+      for (let i = 0; i < 110; i++) {
+        const d = collectCSharpProjectDefines(tmpRoot, path.join(tmpRoot, 'Assets', `File${i}.cs`));
+        assert.equal(d.has('PS_FALLBACK_DEFINE'), true);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });

@@ -37,6 +37,7 @@ const HLSL_STANDALONE_MACRO_RE = /^[A-Z][A-Z0-9_]{2,}(?:\s*\(.*\))?$/;
 interface ScannerState {
   inBlockComment: boolean;
   inVerbatimString: boolean;
+  inVerbatimInterpolated: boolean;
   rawStringQuotes: number;
 }
 
@@ -45,6 +46,7 @@ interface LineScanResult {
   startedInCommentOrString: boolean;
   endedInBlockComment: boolean;
   endedInVerbatimString: boolean;
+  endedInVerbatimInterpolated: boolean;
   endedRawStringQuotes: number;
 }
 
@@ -69,11 +71,16 @@ function scanLine(
 ): LineScanResult {
   let inBlockComment = state.inBlockComment;
   let inVerbatimString = state.inVerbatimString;
+  let inVerbatimInterpolated = state.inVerbatimInterpolated;
   let rawStringQuotes = state.rawStringQuotes;
   const startedInCommentOrString =
-    inBlockComment || inVerbatimString || rawStringQuotes > 0;
+    inBlockComment || inVerbatimString || inVerbatimInterpolated || rawStringQuotes > 0;
 
   let inString = false;
+  let inInterpolatedString = false;
+  let interpHoleDepth = 0;
+  let holeInString = false;
+  let holeInChar = false;
   let inChar = false;
   let codeOnly = '';
 
@@ -92,6 +99,73 @@ function scanLine(
           rawStringQuotes = 0;
         } else {
           i += count - 1;
+        }
+      }
+      continue;
+    }
+
+    if (inVerbatimInterpolated || inInterpolatedString) {
+      if (interpHoleDepth > 0) {
+        if (holeInString) {
+          if (ch === '\\' && i + 1 < line.length) {
+            i++;
+          } else if (ch === '"') {
+            holeInString = false;
+          }
+          continue;
+        }
+        if (holeInChar) {
+          if (ch === '\\' && i + 1 < line.length) {
+            i++;
+          } else if (ch === '\'') {
+            holeInChar = false;
+          }
+          continue;
+        }
+        if (ch === '"') {
+          holeInString = true;
+          continue;
+        }
+        if (ch === '\'') {
+          holeInChar = true;
+          continue;
+        }
+        if (ch === '{') {
+          interpHoleDepth++;
+          continue;
+        }
+        if (ch === '}') {
+          interpHoleDepth--;
+          continue;
+        }
+        continue;
+      }
+
+      if (inVerbatimInterpolated) {
+        if (ch === '"' && next === '"') {
+          i++;
+          continue;
+        }
+        if (ch === '"') {
+          inVerbatimInterpolated = false;
+          continue;
+        }
+      } else {
+        if (ch === '\\' && i + 1 < line.length) {
+          i++;
+          continue;
+        }
+        if (ch === '"') {
+          inInterpolatedString = false;
+          continue;
+        }
+      }
+
+      if (ch === '{') {
+        if (next === '{') {
+          i++;
+        } else {
+          interpHoleDepth = 1;
         }
       }
       continue;
@@ -146,12 +220,14 @@ function scanLine(
 
     if (language === 'csharp') {
       if (ch === '$' && next === '@' && line[i + 2] === '"') {
-        inVerbatimString = true;
+        inVerbatimInterpolated = true;
+        interpHoleDepth = 0;
         i += 2;
         continue;
       }
       if (ch === '@' && next === '$' && line[i + 2] === '"') {
-        inVerbatimString = true;
+        inVerbatimInterpolated = true;
+        interpHoleDepth = 0;
         i += 2;
         continue;
       }
@@ -169,7 +245,8 @@ function scanLine(
           i += q;
           continue;
         }
-        inString = true;
+        inInterpolatedString = true;
+        interpHoleDepth = 0;
         i++;
         continue;
       }
@@ -199,6 +276,7 @@ function scanLine(
     startedInCommentOrString,
     endedInBlockComment: inBlockComment,
     endedInVerbatimString: inVerbatimString,
+    endedInVerbatimInterpolated: inVerbatimInterpolated,
     endedRawStringQuotes: rawStringQuotes,
   };
 }
@@ -211,8 +289,25 @@ function getLeadingWhitespaceLength(line: string): number {
   return len;
 }
 
+function findMatchingCloseParen(str: string, openParenIdx: number): number {
+  let depth = 0;
+  for (let i = openParenIdx; i < str.length; i++) {
+    if (str[i] === '(') depth++;
+    else if (str[i] === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
 function isSwitchHeader(codeTrimmed: string): boolean {
-  return /\bswitch\s*\([^)]*\)\s*\{?$/.test(codeTrimmed);
+  const m = /\bswitch\s*\(/.exec(codeTrimmed);
+  if (!m) return false;
+  const openIdx = m.index + m[0].length - 1;
+  const closeIdx = findMatchingCloseParen(codeTrimmed, openIdx);
+  if (closeIdx < 0) return false;
+  return /^\s*\{?$/.test(codeTrimmed.slice(closeIdx + 1));
 }
 
 function isCaseOrDefaultLabel(codeTrimmed: string): boolean {
@@ -225,8 +320,11 @@ function isBracelessControlHeader(
 ): boolean {
   if (language === 'shader' && /^\s*#/.test(codeTrimmed)) return false;
   if (codeTrimmed.endsWith('{') || codeTrimmed.endsWith(';')) return false;
-  if (/^(?:else\s+if|if|for|foreach|while|using|lock|fixed)\s*\(.*\)$/.test(codeTrimmed)) {
-    return true;
+  const m = /^(?:else\s+if|if|for|foreach|while|using|lock|fixed)\s*\(/.exec(codeTrimmed);
+  if (m) {
+    const openIdx = m.index + m[0].length - 1;
+    const closeIdx = findMatchingCloseParen(codeTrimmed, openIdx);
+    return closeIdx === codeTrimmed.length - 1;
   }
   if (/^else$/.test(codeTrimmed)) {
     return true;
@@ -295,6 +393,7 @@ export function computeAutoIndentEdits(
   let scannerState: ScannerState = {
     inBlockComment: false,
     inVerbatimString: false,
+    inVerbatimInterpolated: false,
     rawStringQuotes: 0,
   };
   let parenDepth = 0;
@@ -312,13 +411,16 @@ export function computeAutoIndentEdits(
     const oldIndent = rawLine.slice(0, oldIndentLen);
     const trimmed = rawLine.trim();
     const wasInMultilineString =
-      scannerState.inVerbatimString || scannerState.rawStringQuotes > 0;
+      scannerState.inVerbatimString ||
+      scannerState.inVerbatimInterpolated ||
+      scannerState.rawStringQuotes > 0;
     const wasInBlockComment = scannerState.inBlockComment;
 
     const scan = scanLine(rawLine, language, scannerState);
     scannerState = {
       inBlockComment: scan.endedInBlockComment,
       inVerbatimString: scan.endedInVerbatimString,
+      inVerbatimInterpolated: scan.endedInVerbatimInterpolated,
       rawStringQuotes: scan.endedRawStringQuotes,
     };
 

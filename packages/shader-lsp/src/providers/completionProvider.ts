@@ -264,6 +264,99 @@ const URP_DEPTH_PATH =
   'Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl';
 const URP_OPAQUE_PATH =
   'Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareOpaqueTexture.hlsl';
+const HDRP_SHADER_VARIABLES_PATH =
+  'Packages/com.unity.render-pipelines.high-definition/Runtime/ShaderLibrary/ShaderVariables.hlsl';
+const CORE_COMMON_PATH = 'Packages/com.unity.render-pipelines.core/ShaderLibrary/Common.hlsl';
+
+export type ActiveRenderPipeline = 'urp' | 'hdrp' | 'core' | 'builtin';
+
+export function detectActiveRenderPipeline(
+  pkgMap: ReadonlyMap<string, unknown>,
+  documentText = '',
+): ActiveRenderPipeline {
+  const hasUrp =
+    pkgMap.has('com.unity.render-pipelines.universal') ||
+    /Packages\/com\.unity\.render-pipelines\.universal\//i.test(documentText);
+  if (hasUrp) return 'urp';
+
+  const hasHdrp =
+    pkgMap.has('com.unity.render-pipelines.high-definition') ||
+    /Packages\/com\.unity\.render-pipelines\.high-definition\//i.test(documentText);
+  if (hasHdrp) return 'hdrp';
+
+  const hasCore =
+    pkgMap.has('com.unity.render-pipelines.core') ||
+    /Packages\/com\.unity\.render-pipelines\.core\//i.test(documentText);
+  if (hasCore) return 'core';
+
+  return 'builtin';
+}
+
+export function resolveAutoIncludePath(
+  pipelineKind: 'CoreRP' | 'URP' | 'HDRP' | 'Built-in',
+  activePipeline: ActiveRenderPipeline,
+): { includePath: string; autoIncludeBase: string; equivalentHeaders: readonly string[] } | null {
+  if (pipelineKind === 'Built-in') {
+    return {
+      includePath: 'UnityCG.cginc',
+      autoIncludeBase: 'UnityCG.cginc',
+      equivalentHeaders: ['UnityCG.cginc', 'Core.hlsl'],
+    };
+  }
+  if (pipelineKind === 'HDRP') {
+    if (activePipeline !== 'hdrp') return null;
+    return {
+      includePath: HDRP_SHADER_VARIABLES_PATH,
+      autoIncludeBase: 'ShaderVariables.hlsl',
+      equivalentHeaders: [
+        'ShaderVariables.hlsl',
+        'Common.hlsl',
+        'Core.hlsl',
+        'ShaderVariablesFunctions.hlsl',
+      ],
+    };
+  }
+  if (pipelineKind === 'URP') {
+    if (activePipeline !== 'urp') return null;
+    return {
+      includePath: URP_CORE_PATH,
+      autoIncludeBase: 'Core.hlsl',
+      equivalentHeaders: ['Core.hlsl', 'Common.hlsl', 'ShaderVariablesFunctions.hlsl'],
+    };
+  }
+  if (activePipeline === 'urp') {
+    return {
+      includePath: URP_CORE_PATH,
+      autoIncludeBase: 'Core.hlsl',
+      equivalentHeaders: ['Core.hlsl', 'Common.hlsl', 'ShaderVariablesFunctions.hlsl'],
+    };
+  }
+  if (activePipeline === 'hdrp') {
+    return {
+      includePath: HDRP_SHADER_VARIABLES_PATH,
+      autoIncludeBase: 'ShaderVariables.hlsl',
+      equivalentHeaders: [
+        'ShaderVariables.hlsl',
+        'Common.hlsl',
+        'Core.hlsl',
+        'ShaderVariablesFunctions.hlsl',
+      ],
+    };
+  }
+  if (activePipeline === 'core') {
+    return {
+      includePath: CORE_COMMON_PATH,
+      autoIncludeBase: 'Common.hlsl',
+      equivalentHeaders: [
+        'Common.hlsl',
+        'ShaderVariables.hlsl',
+        'Core.hlsl',
+        'ShaderVariablesFunctions.hlsl',
+      ],
+    };
+  }
+  return null;
+}
 
 const UNITY_AUTO_INCLUDE_HELPERS: readonly UnityAutoIncludeHelperSpec[] = [
   {
@@ -740,6 +833,11 @@ export class ShaderCompletionProvider {
       });
     }
 
+    const activePipeline = detectActiveRenderPipeline(
+      this.graph.getResolver().getPackageMap(),
+      documentText,
+    );
+
     for (const macro of UNITY_BUILTIN_MACROS) {
       if (seenLabels.has(macro.name)) continue;
       if (prefix && !macro.name.toLowerCase().startsWith(prefix)) continue;
@@ -747,19 +845,15 @@ export class ShaderCompletionProvider {
       const snippetText = stripRedundantClosingDelim(buildMacroSnippetInsertText(macro), lineSuffix);
       let autoEdit: TextEdit | null = null;
       let autoIncludeBase = '';
-      if (macro.pipeline === 'CoreRP' || macro.pipeline === 'URP') {
-        autoEdit = computeShaderAutoIncludeEdit(documentText, position.line, URP_CORE_PATH, [
-          'Core.hlsl',
-          'Common.hlsl',
-          'ShaderVariablesFunctions.hlsl',
-        ]);
-        autoIncludeBase = 'Core.hlsl';
-      } else if (macro.pipeline === 'Built-in') {
-        autoEdit = computeShaderAutoIncludeEdit(documentText, position.line, 'UnityCG.cginc', [
-          'UnityCG.cginc',
-          'Core.hlsl',
-        ]);
-        autoIncludeBase = 'UnityCG.cginc';
+      const resolvedInclude = resolveAutoIncludePath(macro.pipeline, activePipeline);
+      if (resolvedInclude) {
+        autoEdit = computeShaderAutoIncludeEdit(
+          documentText,
+          position.line,
+          resolvedInclude.includePath,
+          resolvedInclude.equivalentHeaders,
+        );
+        autoIncludeBase = resolvedInclude.autoIncludeBase;
       }
       items.push({
         label: macro.name,
@@ -779,12 +873,15 @@ export class ShaderCompletionProvider {
       if (seenLabels.has(helper.name)) continue;
       if (prefix && !helper.name.toLowerCase().startsWith(prefix)) continue;
       seenLabels.add(helper.name);
-      const autoEdit = computeShaderAutoIncludeEdit(
-        documentText,
-        position.line,
-        helper.includePath,
-        helper.equivalentHeaders,
-      );
+      const autoEdit =
+        activePipeline === 'urp'
+          ? computeShaderAutoIncludeEdit(
+              documentText,
+              position.line,
+              helper.includePath,
+              helper.equivalentHeaders,
+            )
+          : null;
       const headerBase = helper.includePath.split('/').pop() ?? helper.includePath;
       items.push({
         label: helper.name,

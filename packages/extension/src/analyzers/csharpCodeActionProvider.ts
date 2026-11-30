@@ -9,8 +9,13 @@ const PERF_CRITICAL_METHOD_NAMES = new Set([
   'FixedUpdate',
   'LateUpdate',
   'OnGUI',
+  'OnRenderObject',
   'OnAnimatorIK',
 ]);
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 type MethodBodyStart =
   | { kind: 'block'; openLine: number; openCol: number; sameLineCloseCol?: number }
@@ -92,6 +97,7 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
 
       const hashAction = this.tryBuildExtractHashAction(
         document,
+        text,
         maskedLines,
         maskedText,
         targetLineIdx,
@@ -146,13 +152,26 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
     const callMethod = gcMatch[1];
     const typeName = gcMatch[2];
     const shortType = typeName.includes('.') ? typeName.slice(typeName.lastIndexOf('.') + 1) : typeName;
-    const fieldName = `_cached${shortType}`;
+    const baseFieldName = `_cached${shortType}`;
+    const initExpression = `${callMethod}<${typeName}>()`;
+    const callKindSuffix = callMethod.startsWith('GetComponentIn')
+      ? callMethod.slice('GetComponent'.length)
+      : '';
+    const fieldName = this.resolveCacheFieldName(
+      lines,
+      maskedLines,
+      maskedText,
+      classCtx,
+      baseFieldName,
+      callKindSuffix,
+      initExpression,
+    );
 
     const edit = this.buildCacheInAwakeEdit(document, lines, maskedLines, maskedText, lineIdx, classCtx, {
       replacements: [{ start: gcMatch.index, end: gcMatch.index + gcMatch[0].length }],
       fieldType: typeName,
       fieldName,
-      initExpression: `${callMethod}<${typeName}>()`,
+      initExpression,
     });
 
     const action = new vscode.CodeAction(
@@ -264,6 +283,67 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
     return memberFieldRegex.test(topLevelOnly);
   }
 
+  private resolveCacheFieldName(
+    lines: string[],
+    maskedLines: string[],
+    maskedText: string,
+    classCtx: NonNullable<ReturnType<typeof findEnclosingClassContext>>,
+    baseName: string,
+    callKindSuffix: string,
+    initExpression: string,
+  ): string {
+    const maskedClassBody = maskedText.slice(classCtx.classOpenBraceOffset + 1, classCtx.classCloseBraceOffset);
+    const classStartLine = lines
+      .slice(0, maskedText.slice(0, classCtx.classOpenBraceOffset).split('\n').length)
+      .length - 1;
+    const classEndLine = maskedText.slice(0, classCtx.classCloseBraceOffset).split('\n').length - 1;
+    const awakeBody = this.findMethodBodyStart(
+      lines,
+      maskedLines,
+      classStartLine,
+      new vscode.Position(classEndLine, 0),
+      'Awake',
+    );
+    const awakeBodyText =
+      awakeBody !== null
+        ? this.extractMethodBodyText(lines, maskedLines, awakeBody, new vscode.Position(classEndLine, 0))
+        : null;
+    const normalizedInit = initExpression.replace(/\s+/g, '');
+
+    const canReuse = (candidate: string): boolean => {
+      if (!this.hasClassMemberFieldDeclaration(maskedClassBody, candidate)) {
+        return true;
+      }
+      if (awakeBodyText === null) {
+        return true;
+      }
+      const escaped = escapeRegExp(candidate);
+      const anyAssign = new RegExp(`\\b${escaped}\\s*=(?!=)`).test(awakeBodyText);
+      if (!anyAssign) {
+        return true;
+      }
+      const sameInit = new RegExp(`\\b${escaped}\\s*=(?!=)\\s*${escapeRegExp(normalizedInit)}`).test(
+        awakeBodyText.replace(/\s+/g, ''),
+      );
+      return sameInit;
+    };
+
+    if (canReuse(baseName)) return baseName;
+    if (callKindSuffix) {
+      const suffixed = `${baseName}${callKindSuffix}`;
+      if (canReuse(suffixed)) return suffixed;
+      for (let idx = 2; idx < 100; idx++) {
+        const numbered = `${suffixed}${idx}`;
+        if (canReuse(numbered)) return numbered;
+      }
+    }
+    for (let idx = 2; idx < 100; idx++) {
+      const numbered = `${baseName}${idx}`;
+      if (canReuse(numbered)) return numbered;
+    }
+    return baseName;
+  }
+
   private buildCacheInAwakeEdit(
     document: vscode.TextDocument,
     lines: string[],
@@ -297,7 +377,7 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
     const awakeBody = this.findMethodBodyStart(lines, maskedLines, classStartLine, classEndPos, 'Awake');
     if (awakeBody !== null) {
       const awakeBodyText = this.extractMethodBodyText(lines, maskedLines, awakeBody, classEndPos);
-      const alreadyAssigned = new RegExp(`\\b${fieldName}\\s*=`).test(awakeBodyText);
+      const alreadyAssigned = new RegExp(`\\b${escapeRegExp(fieldName)}\\s*=(?!=)`).test(awakeBodyText);
       if (!alreadyAssigned) {
         if (awakeBody.kind === 'expression') {
           const rawExpr = sliceLineRange(
@@ -484,6 +564,7 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
 
   private tryBuildExtractHashAction(
     document: vscode.TextDocument,
+    text: string,
     maskedLines: string[],
     maskedText: string,
     lineIdx: number,
@@ -547,12 +628,41 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
       return null;
     }
 
-    const fieldName = toPascalIdentifier(keyName, suffix);
+    const baseFieldName = toPascalIdentifier(keyName, suffix);
     const classStartLine = document.positionAt(classCtx.classOpenBraceOffset).line;
     const maskedClassBody = maskedText.slice(classCtx.classOpenBraceOffset + 1, classCtx.classCloseBraceOffset);
+    const rawClassBody = text.slice(classCtx.classOpenBraceOffset + 1, classCtx.classCloseBraceOffset);
+    const normalizedFactory = hashFactory.replace(/\s+/g, '');
+
+    let fieldName = baseFieldName;
+    let shouldInsertField = !this.hasClassMemberFieldDeclaration(maskedClassBody, fieldName);
+    if (!shouldInsertField) {
+      const hasSameFactory = new RegExp(
+        `\\b${escapeRegExp(fieldName)}\\s*=\\s*${escapeRegExp(normalizedFactory)}`,
+      ).test(rawClassBody.replace(/\s+/g, ''));
+      if (!hasSameFactory) {
+        for (let idx = 2; idx < 100; idx++) {
+          const candidate = `${baseFieldName}${idx}`;
+          if (!this.hasClassMemberFieldDeclaration(maskedClassBody, candidate)) {
+            fieldName = candidate;
+            shouldInsertField = true;
+            break;
+          }
+          const candidateSame = new RegExp(
+            `\\b${escapeRegExp(candidate)}\\s*=\\s*${escapeRegExp(normalizedFactory)}`,
+          ).test(rawClassBody.replace(/\s+/g, ''));
+          if (candidateSame) {
+            fieldName = candidate;
+            shouldInsertField = false;
+            break;
+          }
+        }
+      }
+    }
+
     const edit = new vscode.WorkspaceEdit();
 
-    if (!this.hasClassMemberFieldDeclaration(maskedClassBody, fieldName)) {
+    if (shouldInsertField) {
       edit.insert(
         document.uri,
         new vscode.Position(classStartLine + 1, 0),
