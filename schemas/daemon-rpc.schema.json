@@ -3,19 +3,56 @@
   "$id": "https://unitybrain.local/schemas/daemon-rpc.schema.json",
   "title": "DaemonRpcProtocol",
   "type": "object",
+  "definitions": {
+    "AssetUsageLocation": {
+      "type": "object",
+      "required": ["assetPath", "assetType", "assetGuid", "gameObjectPath", "fileId", "line", "usageKind"],
+      "properties": {
+        "assetPath": { "type": "string" },
+        "assetType": { "enum": ["scene", "prefab", "asset", "controller"] },
+        "assetGuid": { "type": "string" },
+        "gameObjectPath": { "type": "string" },
+        "fileId": { "type": "string" },
+        "line": { "type": "integer" },
+        "usageKind": { "enum": ["component", "unityEventCallback", "prefabOverride", "serializedReference"] },
+        "methodName": { "type": "string" },
+        "serializedValues": { "type": "object" }
+      }
+    },
+    "SerializedFieldValueEntry": {
+      "type": "object",
+      "required": ["fieldName", "value", "assetPath", "assetType", "gameObjectPath", "fileId", "line"],
+      "properties": {
+        "fieldName": { "type": "string" },
+        "value": { "type": "string" },
+        "assetPath": { "type": "string" },
+        "assetType": { "enum": ["scene", "prefab", "asset"] },
+        "gameObjectPath": { "type": "string" },
+        "fileId": { "type": "string" },
+        "line": { "type": "integer" }
+      }
+    }
+  },
   "properties": {
     "methods": {
       "type": "object",
       "properties": {
         "index/status": {
           "type": "object",
-          "required": ["state", "indexedAssets", "indexedMetas", "lastBuildMs"],
           "properties": {
-            "state": { "enum": ["idle", "indexing", "ready", "error"] },
-            "indexedAssets": { "type": "integer" },
-            "indexedMetas": { "type": "integer" },
-            "lastBuildMs": { "type": "number" }
-          }
+            "params": { "type": "object" },
+            "result": {
+              "type": "object",
+              "required": ["state", "indexedAssets", "indexedMetas", "lastBuildMs"],
+              "properties": {
+                "state": { "enum": ["idle", "indexing", "ready", "error"] },
+                "indexedAssets": { "type": "integer" },
+                "indexedMetas": { "type": "integer" },
+                "lastBuildMs": { "type": "number" }
+              }
+            }
+          },
+          "required": ["result"]
         },
         "index/rebuild": {
           "type": "object",
@@ -27,10 +64,16 @@
                 "forceFull": { "type": "boolean" }
               }
             },
-            "indexedAssets": { "type": "integer" },
-            "elapsedMs": { "type": "number" }
+            "result": {
+              "type": "object",
+              "required": ["indexedAssets", "elapsedMs"],
+              "properties": {
+                "indexedAssets": { "type": "integer" },
+                "elapsedMs": { "type": "number" }
+              }
+            }
           },
-          "required": ["indexedAssets", "elapsedMs"]
+          "required": ["result"]
         },
         "usage/findByScriptGuid": {
           "type": "object",
@@ -42,9 +85,18 @@
                 "guid": { "type": "string" }
               }
             },
-            "locations": { "type": "array" }
+            "result": {
+              "type": "object",
+              "required": ["locations"],
+              "properties": {
+                "locations": {
+                  "type": "array",
+                  "items": { "$ref": "#/definitions/AssetUsageLocation" }
+                }
+              }
+            }
           },
-          "required": ["locations"]
+          "required": ["result"]
         },
         "usage/findByMethod": {
           "type": "object",
@@ -59,9 +111,47 @@
               },
               "required": ["methodName"]
             },
-            "locations": { "type": "array" }
+            "result": {
+              "type": "object",
+              "required": ["locations"],
+              "properties": {
+                "locations": {
+                  "type": "array",
+                  "items": { "$ref": "#/definitions/AssetUsageLocation" }
+                }
+              }
+            }
           },
-          "required": ["locations"]
+          "required": ["result"]
+        },
+        "usage/findByMethods": {
+          "type": "object",
+          "properties": {
+            "params": {
+              "type": "object",
+              "properties": {
+                "scriptGuid": { "type": "string" },
+                "guid": { "type": "string" },
+                "className": { "type": "string" },
+                "methodNames": { "type": "array", "items": { "type": "string" } }
+              },
+              "required": ["methodNames"]
+            },
+            "result": {
+              "type": "object",
+              "required": ["locationsByMethod"],
+              "properties": {
+                "locationsByMethod": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "array",
+                    "items": { "$ref": "#/definitions/AssetUsageLocation" }
+                  }
+                }
+              }
+            }
+          },
+          "required": ["result"]
         },
         "inspector/getSerializedValues": {
           "type": "object",
@@ -74,9 +164,36 @@
                 "fieldName": { "type": "string" }
               }
             },
-            "fields": { "type": "array" }
+            "result": {
+              "type": "object",
+              "required": ["fields"],
+              "properties": {
+                "fields": {
+                  "type": "array",
+                  "items": { "$ref": "#/definitions/SerializedFieldValueEntry" }
+                }
+              }
+            }
           },
-          "required": ["fields"]
+          "required": ["result"]
+        },
+        "shutdown": {
+          "type": "object",
+          "properties": {
+            "params": { "type": "object" },
+            "result": {
+              "type": "object",
+              "required": ["ok"],
+              "properties": { "ok": { "type": "boolean" } }
+            }
+          },
+          "required": ["result"]
+        },
+        "exit": {
+          "type": "object",
+          "properties": {
+            "params": { "type": "object" }
+          }
         }
       }
     }

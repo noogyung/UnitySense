@@ -46,11 +46,37 @@ export interface ShaderLanguageServerHandle {
   dispose: () => void;
 }
 
+const BUILTIN_UNITY_CGINC_NAMES = new Set([
+  'unitycg.cginc',
+  'autolight.cginc',
+  'lighting.cginc',
+  'unitypbslighting.cginc',
+  'unitystandardcore.cginc',
+  'unitystandardinput.cginc',
+  'unitystandardbrdf.cginc',
+  'unityshadowlibrary.cginc',
+  'unitybuiltin3xtreeslibrary.cginc',
+  'terrainengine.cginc',
+  'unityui.cginc',
+  'unitysprites.cginc',
+  'hlslsupport.cginc',
+  'unityshadervariables.cginc',
+  'unityshaderutilities.cginc',
+  'unityinstancing.cginc',
+  'tessellation.cginc',
+]);
+
+function isBuiltinUnityCginc(includePath: string): boolean {
+  const base = path.posix.basename(includePath.replace(/\\/g, '/').toLowerCase());
+  return BUILTIN_UNITY_CGINC_NAMES.has(base);
+}
+
 export function createShaderLanguageServer(
   connection: Connection,
   initialContext: UnityProjectContext | null = null,
 ): ShaderLanguageServerHandle {
   const documents = new TextDocuments(TextDocument);
+  const validationTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let context: UnityProjectContext | null = initialContext;
   let graph: IncludeDependencyGraph | null = context ? new IncludeDependencyGraph(context) : null;
   let definitionProvider = graph ? new ShaderDefinitionProvider(graph) : null;
@@ -87,8 +113,13 @@ export function createShaderLanguageServer(
     graph.setOpenDocumentContent(doc.uri, doc.getText());
     const walk = graph.collectReachableFiles(doc.uri);
     const docKey = normalizePathKey(doc.uri);
+    const hasCgIncludes = Boolean(context?.cgIncludesPath);
     const diagnostics: Diagnostic[] = walk.unresolvedIncludes
-      .filter((u) => u.fromUri === doc.uri || normalizePathKey(u.fromFile) === docKey)
+      .filter((u) => {
+        if (u.fromUri !== doc.uri && normalizePathKey(u.fromFile) !== docKey) return false;
+        if (!hasCgIncludes && isBuiltinUnityCginc(u.includePath)) return false;
+        return true;
+      })
       .map((u) => ({
         severity: DiagnosticSeverity.Error,
         range: {
@@ -102,15 +133,30 @@ export function createShaderLanguageServer(
     void connection.sendDiagnostics({ uri: doc.uri, diagnostics });
   };
 
+  const scheduleValidation = (doc: TextDocument) => {
+    const existing = validationTimers.get(doc.uri);
+    if (existing) clearTimeout(existing);
+    validationTimers.set(
+      doc.uri,
+      setTimeout(() => {
+        validationTimers.delete(doc.uri);
+        validateDocument(doc);
+      }, 200),
+    );
+  };
+
   connection.onInitialize((params: InitializeParams) => {
     const initOpts = params.initializationOptions as { unityContext?: UnityProjectContext } | undefined;
     if (initOpts?.unityContext) {
       ensureContext(initOpts.unityContext);
-    } else if (!context && params.rootUri) {
-      try {
-        ensureContext(buildDefaultContextFromRoot(fileURLToPath(params.rootUri)));
-      } catch {
-        // Ignore non-file rootUri
+    } else if (!context) {
+      const candidateUri = params.workspaceFolders?.[0]?.uri ?? params.rootUri;
+      if (candidateUri) {
+        try {
+          ensureContext(buildDefaultContextFromRoot(fileURLToPath(candidateUri)));
+        } catch {
+          // Ignore non-file rootUri
+        }
       }
     }
 
@@ -128,12 +174,22 @@ export function createShaderLanguageServer(
     };
   });
 
-  documents.onDidChangeContent(({ document }) => {
+  documents.onDidOpen(({ document }) => {
     validateDocument(document);
   });
 
+  documents.onDidChangeContent(({ document }) => {
+    scheduleValidation(document);
+  });
+
   documents.onDidClose(({ document }) => {
+    const t = validationTimers.get(document.uri);
+    if (t) {
+      clearTimeout(t);
+      validationTimers.delete(document.uri);
+    }
     graph?.closeOpenDocument(document.uri);
+    hoverProvider?.clearActiveKeywords(document.uri);
     void connection.sendDiagnostics({ uri: document.uri, diagnostics: [] });
   });
 
@@ -225,9 +281,12 @@ export function createShaderLanguageServer(
     return graph.buildShaderSymbolIndex(allPaths);
   });
 
-  connection.onNotification('unitySense/setShaderKeywords', (params: { keywords?: string[] }) => {
-    hoverProvider?.setActiveKeywords(params?.keywords ?? []);
-  });
+  connection.onNotification(
+    'unitySense/setShaderKeywords',
+    (params: { keywords?: string[]; uri?: string }) => {
+      hoverProvider?.setActiveKeywords(params?.keywords ?? [], params?.uri);
+    },
+  );
 
   connection.onNotification('unitySense/updateContext', (params: { unityContext?: UnityProjectContext }) => {
     if (params?.unityContext) {
@@ -244,7 +303,11 @@ export function createShaderLanguageServer(
   return {
     getGraph: () => graph,
     getHoverProvider: () => hoverProvider,
-    dispose: () => connection.dispose(),
+    dispose: () => {
+      for (const t of validationTimers.values()) clearTimeout(t);
+      validationTimers.clear();
+      connection.dispose();
+    },
   };
 }
 

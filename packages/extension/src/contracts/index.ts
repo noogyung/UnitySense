@@ -195,10 +195,24 @@ export interface DaemonRpcMethods {
       locations: AssetUsageLocation[];
     };
   };
+  'usage/findByMethods': {
+    params: { scriptGuid?: string; guid?: string; className?: string; methodNames: string[] };
+    result: {
+      locationsByMethod: Record<string, AssetUsageLocation[]>;
+    };
+  };
   'inspector/getSerializedValues': {
     params: { scriptGuid?: string; guid?: string; fieldName?: string };
     result: {
       fields: SerializedFieldValueEntry[];
     };
+  };
+  shutdown: {
+    params: Record<string, never>;
+    result: { ok: boolean };
+  };
+  exit: {
+    params: Record<string, never>;
+    result: void;
   };
 }

@@ -13,17 +13,31 @@ export class ShaderHoverProvider {
   private readonly graph: IncludeDependencyGraph;
   private readonly definitionProvider: ShaderDefinitionProvider;
   private activeKeywords: Set<string> = new Set();
+  private readonly activeKeywordsByUri = new Map<string, Set<string>>();
 
   constructor(graph: IncludeDependencyGraph) {
     this.graph = graph;
     this.definitionProvider = new ShaderDefinitionProvider(graph);
   }
 
-  public setActiveKeywords(keywords: Iterable<string>): void {
-    this.activeKeywords = new Set(keywords);
+  public setActiveKeywords(keywords: Iterable<string>, documentUri?: string): void {
+    const next = new Set(keywords);
+    if (documentUri) {
+      this.activeKeywordsByUri.set(this.graph.normalizeFilePath(documentUri), next);
+    } else {
+      this.activeKeywords = next;
+    }
   }
 
-  public getActiveKeywords(): ReadonlySet<string> {
+  public clearActiveKeywords(documentUri: string): void {
+    this.activeKeywordsByUri.delete(this.graph.normalizeFilePath(documentUri));
+  }
+
+  public getActiveKeywords(documentUri?: string): ReadonlySet<string> {
+    if (documentUri) {
+      const perUri = this.activeKeywordsByUri.get(this.graph.normalizeFilePath(documentUri));
+      if (perUri) return perUri;
+    }
     return this.activeKeywords;
   }
 
@@ -75,7 +89,7 @@ export class ShaderHoverProvider {
           return null;
         }
         if (preprocInfo.keywords.has(word)) {
-          const enabled = this.activeKeywords.has(word);
+          const enabled = this.getActiveKeywords(documentUri).has(word);
           return {
             contents: {
               kind: MarkupKind.Markdown,
@@ -333,8 +347,8 @@ export class ShaderHoverProvider {
       return targetUri;
     }
 
-    const pkgCacheMarker = '/Library/PackageCache/';
-    const cacheIdx = targetPath.indexOf(pkgCacheMarker);
+    const pkgCacheMarker = '/library/packagecache/';
+    const cacheIdx = targetPath.toLowerCase().indexOf(pkgCacheMarker);
     if (cacheIdx !== -1) {
       const after = targetPath.slice(cacheIdx + pkgCacheMarker.length);
       const slash = after.indexOf('/');
