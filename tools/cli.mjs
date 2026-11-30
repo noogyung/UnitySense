@@ -602,6 +602,7 @@ function cmdBuildLsp() {
     format: 'cjs',
     target: 'node20',
     sourcemap: true,
+    define: { 'import.meta.url': 'undefined' },
     outfile,
     logLevel: 'warning',
   });
@@ -629,10 +630,22 @@ function cmdBuildExtension() {
     format: 'cjs',
     target: 'node20',
     sourcemap: true,
+    define: { 'import.meta.url': 'undefined' },
     external: ['vscode'],
     outfile,
     logLevel: 'warning',
   });
+  const terminateSh = path.join(
+    ROOT,
+    'node_modules',
+    'vscode-languageclient',
+    'lib',
+    'node',
+    'terminateProcess.sh',
+  );
+  if (fs.existsSync(terminateSh)) {
+    fs.copyFileSync(terminateSh, path.join(distRoot, 'terminateProcess.sh'));
+  }
   console.log('Built extension (esbuild CJS bundle) -> packages/extension/dist/extension.cjs');
 }
 
@@ -973,6 +986,108 @@ ${manifestAssets}
   console.log(`Packaged ${vsixPath} (${entries.length} entries, ${zipBuf.length} bytes)`);
 }
 
+function cmdVerifyInvariants() {
+  const errors = [];
+
+  // 1. Process Import Boundary: packages/shader-lsp/src/** must NEVER import 'vscode'
+  const lspSrcRoot = path.join(ROOT, 'packages', 'shader-lsp', 'src');
+  for (const file of walkFiles(lspSrcRoot, (f) => f.endsWith('.ts') || f.endsWith('.mts'))) {
+    const src = fs.readFileSync(file, 'utf8');
+    if (/(?:from\s+['"]vscode['"]|require\s*\(\s*['"]vscode['"]\s*\))/.test(src)) {
+      errors.push(
+        `[ProcessBoundary] ${path.relative(ROOT, file)} imports 'vscode' inside out-of-process shader-lsp.`,
+      );
+    }
+  }
+
+  // 2. LSP Single Ownership: server.ts must NOT advertise documentSymbolProvider: true
+  const serverPath = path.join(ROOT, 'packages', 'shader-lsp', 'src', 'server.ts');
+  if (fs.existsSync(serverPath)) {
+    const serverSrc = fs.readFileSync(serverPath, 'utf8');
+    if (/\bdocumentSymbolProvider\s*:\s*true\b/.test(serverSrc)) {
+      errors.push(
+        `[SingleOwnership] packages/shader-lsp/src/server.ts advertises documentSymbolProvider: true (conflicts with ShaderDocumentSymbolProvider).`,
+      );
+    }
+  }
+
+  // 3. Bundle Artifact Check (when dist/ exists)
+  const extBundle = path.join(ROOT, 'packages', 'extension', 'dist', 'extension.cjs');
+  const terminateShDist = path.join(ROOT, 'packages', 'extension', 'dist', 'terminateProcess.sh');
+  if (fs.existsSync(extBundle) && !fs.existsSync(terminateShDist)) {
+    errors.push(
+      `[BundleArtifact] packages/extension/dist/terminateProcess.sh is missing next to extension.cjs (required by vscode-languageclient on macOS/Linux).`,
+    );
+  }
+
+  // 4. TextMate Scope Coverage & Language Isolation
+  const loaderUrl = pathToFileURL(path.join(ROOT, 'tools', 'ts-loader.mjs')).href;
+  const checkScript = `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { buildRiderTextMateRules } from './packages/extension/src/theme/riderHighlightingManager.ts';
+
+    const grammarPath = path.join(process.cwd(), 'packages', 'extension', 'syntaxes', 'unity-shaderlab.tmLanguage.json');
+    const grammar = JSON.parse(fs.readFileSync(grammarPath, 'utf8'));
+    const grammarScopes = new Set();
+    function collectScopes(node) {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) { node.forEach(collectScopes); return; }
+      if (typeof node.name === 'string' && node.name.includes('.')) {
+        grammarScopes.add(node.name);
+      }
+      for (const v of Object.values(node)) collectScopes(v);
+    }
+    collectScopes(grammar.patterns);
+    collectScopes(grammar.repository);
+
+    const errs = [];
+    const allowedLangSuffixRe = /(?:^|\\.)(?:cs|shaderlab|hlsl|unity)(?:\\s|$)/;
+    for (const distinguish of [false, true]) {
+      const rules = buildRiderTextMateRules(distinguish);
+      const ruleScopes = [];
+      for (const rule of rules) {
+        const scopes = Array.isArray(rule.scope) ? rule.scope : [rule.scope];
+        for (const s of scopes) {
+          ruleScopes.push(s);
+          if (!allowedLangSuffixRe.test(s)) {
+            errs.push(\`[LanguageIsolation] buildRiderTextMateRules(\${distinguish}) has unscoped rule '\${s}' in '\${rule.name ?? ''}'\`);
+          }
+        }
+      }
+      if (!distinguish) {
+        for (const gs of grammarScopes) {
+          const matched = ruleScopes.some((rs) => gs === rs || gs.startsWith(rs + '.'));
+          if (!matched) {
+            errs.push(\`[ScopeCoverage] unity-shaderlab.tmLanguage.json scope '\${gs}' is not covered by RIDER_DARK_TEXTMATE_RULES\`);
+          }
+        }
+      }
+    }
+    if (errs.length > 0) {
+      console.error(errs.join('\\n'));
+      process.exit(1);
+    }
+    console.log(\`[ScopeCoverage] Verified \${grammarScopes.size} ShaderLab/HLSL grammar scopes.\`);
+  `;
+  const scopeRes = spawnSync(
+    process.execPath,
+    ['--no-warnings', '--import', loaderUrl, '--input-type=module', '-e', checkScript],
+    { cwd: ROOT, encoding: 'utf8' },
+  );
+  if (scopeRes.stdout) process.stdout.write(scopeRes.stdout);
+  if (scopeRes.status !== 0) {
+    if (scopeRes.stderr) errors.push(scopeRes.stderr.trim());
+    else errors.push('TextMate scope coverage check failed.');
+  }
+
+  if (errors.length > 0) {
+    console.error('Invariant checks failed:\n' + errors.join('\n'));
+    process.exit(1);
+  }
+  console.log('All invariants verified.');
+}
+
 function cmdBuildAll() {
   cmdBuildDaemon();
   cmdBuildExtension();
@@ -1018,6 +1133,9 @@ switch (cmd) {
     break;
   case 'verify:release-tag':
     cmdVerifyReleaseTag(arg);
+    break;
+  case 'verify:invariants':
+    cmdVerifyInvariants();
     break;
   default:
     console.error(`Unknown command: ${cmd}`);

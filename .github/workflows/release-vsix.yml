@@ -59,6 +59,9 @@ jobs:
           UseNet8Release: 'true'
         run: node tools/cli.mjs build
 
+      - name: Verify architecture invariants
+        run: node tools/cli.mjs verify:invariants
+
       - name: Run TypeScript unit & release-artifact tests
         run: |
           node tools/cli.mjs test api-extractor
