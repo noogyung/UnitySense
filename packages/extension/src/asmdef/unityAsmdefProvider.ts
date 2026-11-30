@@ -277,11 +277,12 @@ export class UnityAsmdefProvider implements vscode.Disposable {
       );
     } else {
       const mPrefix = /([A-Za-z0-9_.:-]+)$/.exec(lineBefore);
-      if (mPrefix) {
-        unquotedPrefix = mPrefix[1];
+      const trailingLen = /^[A-Za-z0-9_.:-]*/.exec(lineAfter)?.[0].length ?? 0;
+      if (mPrefix || trailingLen > 0) {
+        unquotedPrefix = mPrefix?.[1] ?? '';
         replaceRange = new vscode.Range(
           new vscode.Position(position.line, position.character - unquotedPrefix.length),
-          position,
+          new vscode.Position(position.line, position.character + trailingLen),
         );
       }
     }

@@ -20,7 +20,19 @@ export interface LineIndentEdit {
 interface BraceFrame {
   isSwitch: boolean;
   inCaseBody: boolean;
+  isMacroBlock?: boolean;
 }
+
+const SHADER_LAB_DOC_RE =
+  /^\s*(?:Shader\b|HLSLPROGRAM\b|HLSLINCLUDE\b|CGPROGRAM\b|CGINCLUDE\b|GLSLPROGRAM\b)/;
+const SHADER_BLOCK_OPEN_RE =
+  /^(?:HLSLPROGRAM|HLSLINCLUDE|CGPROGRAM|CGINCLUDE|GLSLPROGRAM)\b/;
+const SHADER_BLOCK_CLOSE_RE = /^(?:ENDHLSL|ENDCG|ENDGLSL)\b/;
+const SHADER_MACRO_BLOCK_OPEN_RE =
+  /^(?:CBUFFER_START(?:_WITH_SRP)?|UNITY_INSTANCING_BUFFER_START|UNITY_DOTS_INSTANCING_START)\b/;
+const SHADER_MACRO_BLOCK_CLOSE_RE =
+  /^(?:CBUFFER_END|UNITY_INSTANCING_BUFFER_END|UNITY_DOTS_INSTANCING_END)\b/;
+const HLSL_STANDALONE_MACRO_RE = /^[A-Z][A-Z0-9_]{2,}(?:\s*\(.*\))?$/;
 
 interface ScannerState {
   inBlockComment: boolean;
@@ -250,6 +262,12 @@ function isLikelyHeaderExpectingBrace(
   }
   if (
     language === 'shader' &&
+    /\)\s*:\s*[A-Za-z_][A-Za-z0-9_]*$/.test(codeTrimmed)
+  ) {
+    return true;
+  }
+  if (
+    language === 'shader' &&
     /^(?:Shader|Properties|SubShader|Pass|Category|Stencil|Blend|Fallback|cbuffer|tbuffer|struct)\b/.test(
       codeTrimmed,
     )
@@ -284,6 +302,9 @@ export function computeAutoIndentEdits(
   let singleLineControlDepth = 0;
   let inContinuation = false;
   let prevNonBlankCode = '';
+  const isShaderLabDoc =
+    language === 'shader' && lines.some((l) => SHADER_LAB_DOC_RE.test(l));
+  let inShaderCodeBlock = language === 'shader' ? !isShaderLabDoc : false;
 
   for (let lineIdx = 0; lineIdx <= clampedEnd; lineIdx++) {
     const rawLine = lines[lineIdx] ?? '';
@@ -338,6 +359,9 @@ export function computeAutoIndentEdits(
 
     // Blank line: strip stray whitespace only within target range
     if (trimmed.length === 0) {
+      if (parenDepth === 0 && bracketDepth === 0) {
+        inContinuation = false;
+      }
       if (lineIdx >= clampedStart && oldIndentLen > 0) {
         edits.push({ line: lineIdx, oldIndentLength: oldIndentLen, newIndent: '' });
       }
@@ -345,13 +369,13 @@ export function computeAutoIndentEdits(
     }
 
     const codeTrimmed = scan.codeOnly.trim();
-    const braceDepth = braceStack.length;
+    const braceDepthBefore = braceStack.length;
 
     // Inside multi-line block comment (line has no leading code before comment)
     if (wasInBlockComment && codeTrimmed.length === 0) {
       const topSwitch = braceStack[braceStack.length - 1];
       const extraCase = topSwitch?.isSwitch && topSwitch.inCaseBody ? 1 : 0;
-      const depth = braceDepth + extraCase + (parenDepth > 0 ? 1 : 0);
+      const depth = braceDepthBefore + extraCase + (parenDepth > 0 ? 1 : 0);
       const baseIndent = indentUnit.repeat(depth);
       const expectedIndent = trimmed.startsWith('*') ? `${baseIndent} ` : baseIndent;
       if (lineIdx >= clampedStart && oldIndent !== expectedIndent) {
@@ -362,20 +386,47 @@ export function computeAutoIndentEdits(
 
     // Preprocessor directives
     if (!wasInBlockComment && trimmed.startsWith('#')) {
+      if (language === 'shader' || /^#\s*(?:region|endregion|pragma)\b/.test(trimmed)) {
+        inContinuation = false;
+      }
       let expectedIndent = oldIndent;
       if (language === 'shader') {
-        expectedIndent = indentUnit.repeat(braceDepth);
+        expectedIndent = indentUnit.repeat(braceDepthBefore);
       } else if (/^#\s*(?:region|endregion)\b/.test(trimmed)) {
-        expectedIndent = indentUnit.repeat(braceDepth);
+        expectedIndent = indentUnit.repeat(braceDepthBefore);
       } else if (oldIndentLen > 0) {
         // Preserve column 0 directives if already at column 0; otherwise align to braceDepth
-        expectedIndent = indentUnit.repeat(braceDepth);
+        expectedIndent = indentUnit.repeat(braceDepthBefore);
       }
       if (lineIdx >= clampedStart && oldIndent !== expectedIndent) {
         edits.push({ line: lineIdx, oldIndentLength: oldIndentLen, newIndent: expectedIndent });
       }
       continue;
     }
+
+    const isShaderBlockOpen = language === 'shader' && SHADER_BLOCK_OPEN_RE.test(codeTrimmed);
+    const isShaderBlockClose = language === 'shader' && SHADER_BLOCK_CLOSE_RE.test(codeTrimmed);
+    if (isShaderBlockOpen) {
+      inShaderCodeBlock = true;
+      inContinuation = false;
+      singleLineControlDepth = 0;
+    } else if (isShaderBlockClose) {
+      while (braceStack.length > 0 && braceStack[braceStack.length - 1].isMacroBlock) {
+        braceStack.pop();
+      }
+      inShaderCodeBlock = false;
+      inContinuation = false;
+      singleLineControlDepth = 0;
+    }
+
+    const isMacroBlockOpen = language === 'shader' && SHADER_MACRO_BLOCK_OPEN_RE.test(codeTrimmed);
+    const isMacroBlockClose = language === 'shader' && SHADER_MACRO_BLOCK_CLOSE_RE.test(codeTrimmed);
+    if (isMacroBlockOpen || isMacroBlockClose) {
+      inContinuation = false;
+      singleLineControlDepth = 0;
+    }
+
+    const braceDepth = braceStack.length;
 
     // If line starts with '{', cancel braceless control & continuation indent
     if (codeTrimmed.startsWith('{')) {
@@ -395,7 +446,11 @@ export function computeAutoIndentEdits(
       else if (!/\s/.test(c)) break;
     }
 
-    const effectiveBraceDepth = Math.max(0, braceDepth - leadingBraceClosers);
+    const leadingMacroClosers =
+      isMacroBlockClose && braceStack.length > 0 && braceStack[braceStack.length - 1].isMacroBlock
+        ? 1
+        : 0;
+    const effectiveBraceDepth = Math.max(0, braceDepth - leadingBraceClosers - leadingMacroClosers);
     const effectiveParenDepth = Math.max(0, parenDepth - leadingParenClosers);
     const effectiveBracketDepth = Math.max(0, bracketDepth - leadingBracketClosers);
 
@@ -459,9 +514,28 @@ export function computeAutoIndentEdits(
       }
     }
 
+    if (isMacroBlockClose && braceStack.length > 0 && braceStack[braceStack.length - 1].isMacroBlock) {
+      braceStack.pop();
+    } else if (isMacroBlockOpen) {
+      braceStack.push({ isSwitch: false, inCaseBody: false, isMacroBlock: true });
+    }
+
     // Update singleLineControlDepth & inContinuation for next line
     if (codeTrimmed.length > 0) {
-      if (parenDepth === 0 && bracketDepth === 0) {
+      if (language === 'shader' && !inShaderCodeBlock) {
+        singleLineControlDepth = 0;
+        inContinuation = false;
+      } else if (
+        language === 'shader' &&
+        (isShaderBlockOpen ||
+          isShaderBlockClose ||
+          isMacroBlockOpen ||
+          isMacroBlockClose ||
+          HLSL_STANDALONE_MACRO_RE.test(codeTrimmed))
+      ) {
+        singleLineControlDepth = 0;
+        inContinuation = false;
+      } else if (parenDepth === 0 && bracketDepth === 0) {
         if (isBracelessControlHeader(codeTrimmed, language)) {
           singleLineControlDepth++;
           inContinuation = false;
@@ -581,19 +655,19 @@ export class CodeAutoIndentManager implements vscode.Disposable {
   public isEnabled(): boolean {
     return vscode.workspace
       .getConfiguration('unitySense')
-      .get<boolean>('autoIndent.enabled', true);
+      .get<boolean>('autoIndent.enabled', false);
   }
 
   public isOnPasteEnabled(): boolean {
     return vscode.workspace
       .getConfiguration('unitySense')
-      .get<boolean>('autoIndent.onPaste', true);
+      .get<boolean>('autoIndent.onPaste', false);
   }
 
   public isOnSaveEnabled(): boolean {
     return vscode.workspace
       .getConfiguration('unitySense')
-      .get<boolean>('autoIndent.onSave', true);
+      .get<boolean>('autoIndent.onSave', false);
   }
 
   public resolveOptions(

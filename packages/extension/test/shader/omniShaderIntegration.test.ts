@@ -7,6 +7,7 @@ import type { UnityProjectContext } from '../../src/contracts/index.ts';
 import { IncludeDependencyGraph } from '../../../shader-lsp/src/indexer/hlslIncludeGraph.ts';
 import {
   collectComputeAndShaderLabDiagnostics,
+  computeShaderCompletionReplaceRange,
   ShaderDocumentHighlightProvider,
   ShaderDocumentSymbolProvider,
   ShaderReferenceProvider,
@@ -18,7 +19,11 @@ import {
   stripCommentsAndStringsByLine,
 } from '../../src/shader/shaderEditorProviders.ts';
 import { formatShaderText, ShaderFormattingProvider } from '../../src/shader/shaderFormatter.ts';
-import { analyzeShaderPerformance, runShaderLiveTest } from '../../src/shader/shaderLiveTester.ts';
+import {
+  analyzeShaderPerformance,
+  executeShaderLiveTestCommand,
+  runShaderLiveTest,
+} from '../../src/shader/shaderLiveTester.ts';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, '../../../..');
@@ -791,5 +796,196 @@ describe('Omni Shader Integrated Capabilities', () => {
     expect(fieldRename?.get(vscode.Uri.file(commonPath))?.length).toBe(2);
     expect(fieldRename?.get(vscode.Uri.file(shaderAPath))?.length).toBe(1);
     expect(fieldRename?.get(vscode.Uri.file(shaderBPath))?.length).toBe(1);
+  });
+
+  it('replaces full identifier when accepting Shader/HLSL completion mid-word (Smooth|step -> Smootherstep)', () => {
+    const line = '    float t = Smoothstep(0.0, 1.0, IN.positionHCS.z);';
+    const cursorAfterSmooth = line.indexOf('Smooth') + 'Smooth'.length;
+    const midRange = computeShaderCompletionReplaceRange(line, 10, cursorAfterSmooth);
+    expect(midRange).toBeDefined();
+    expect(midRange?.start.character).toBe(line.indexOf('Smoothstep'));
+    expect(midRange?.end.character).toBe(line.indexOf('Smoothstep') + 'Smoothstep'.length);
+
+    const endOfWord = line.indexOf('Smoothstep') + 'Smoothstep'.length;
+    expect(computeShaderCompletionReplaceRange(line, 10, endOfWord)).toBeUndefined();
+
+    const includeLine = '#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"';
+    expect(computeShaderCompletionReplaceRange(includeLine, 5, 25)).toBeUndefined();
+  });
+
+  it('preserves Unity Shader Compiler diagnostics when running executeShaderLiveTestCommand', async () => {
+    const ctx = createTempProject();
+    const shaderPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'LiveKeep.shader');
+    const content = 'Shader "Custom/LiveKeep"\n{\n    SubShader { Pass { HLSLPROGRAM\n    ENDHLSL } }\n}\n';
+    fs.writeFileSync(shaderPath, content, 'utf8');
+    const doc = makeDoc(shaderPath, content);
+    const graph = new IncludeDependencyGraph(ctx);
+
+    const compilerDiag = new vscode.Diagnostic(
+      new vscode.Range(3, 0, 3, 7),
+      '[Unity] compiler warning (d3d11)',
+      vscode.DiagnosticSeverity.Warning,
+    );
+    compilerDiag.source = 'Unity Shader Compiler';
+
+    let stored: readonly vscode.Diagnostic[] = [compilerDiag];
+    const mockCollection = {
+      get: () => stored,
+      set: (_uri: vscode.Uri, diags: readonly vscode.Diagnostic[]) => {
+        stored = diags;
+      },
+    } as unknown as vscode.DiagnosticCollection;
+
+    vscode.window.activeTextEditor = { document: doc } as unknown as vscode.TextEditor;
+    await executeShaderLiveTestCommand(graph, mockCollection, {
+      clear: () => {},
+      appendLine: () => {},
+      show: () => {},
+    } as unknown as vscode.OutputChannel);
+
+    expect(stored.some((d) => d.source === 'Unity Shader Compiler' && d.message.includes('compiler warning'))).toBe(
+      true,
+    );
+  });
+
+  it('detects case-mistyped HLSL built-in intrinsics (SmoothStep) in diagnostics and Shader Live Test', () => {
+    const ctx = createTempProject();
+    const shaderPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'SmoothStepErr.shader');
+    const badCode = [
+      'Shader "Custom/SmoothStepErr"',
+      '{',
+      '    SubShader { Pass { HLSLPROGRAM',
+      '    half4 Frag(float4 pos : POSITION) : SV_Target {',
+      '        float t = SmoothStep(0.0, 1.0, pos.z);',
+      '        return t;',
+      '    }',
+      '    ENDHLSL } }',
+      '}',
+    ].join('\n');
+    const graph = new IncludeDependencyGraph(ctx);
+    const badDoc = makeDoc(shaderPath, badCode);
+
+    const diags = collectComputeAndShaderLabDiagnostics(badDoc, graph);
+    expect(
+      diags.some(
+        (d) =>
+          d.severity === vscode.DiagnosticSeverity.Error &&
+          d.message.includes('SmoothStep') &&
+          d.message.includes('smoothstep'),
+      ),
+    ).toBe(true);
+
+    const liveResult = runShaderLiveTest(badDoc, graph);
+    expect(liveResult.errorCount).toBeGreaterThanOrEqual(1);
+
+    // User-defined SmoothStep function must NOT be flagged
+    const customCode = [
+      'Shader "Custom/SmoothStepCustom"',
+      '{',
+      '    SubShader { Pass { HLSLPROGRAM',
+      '    float SmoothStep(float a, float b, float x) { return x; }',
+      '    half4 Frag(float4 pos : POSITION) : SV_Target {',
+      '        return SmoothStep(0.0, 1.0, pos.z);',
+      '    }',
+      '    ENDHLSL } }',
+      '}',
+    ].join('\n');
+    const customDiags = collectComputeAndShaderLabDiagnostics(makeDoc(shaderPath, customCode), graph);
+    expect(customDiags.some((d) => d.message.includes('대소문자를 구분'))).toBe(false);
+  });
+
+  it('detects general undeclared HLSL function/macro calls such as TransformWorldToHClip without Core.hlsl', () => {
+    const ctx = createTempProject();
+    const shaderPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'UndeclaredCall.shader');
+    const code = [
+      'Shader "Custom/UndeclaredCall"',
+      '{',
+      '    SubShader { Pass { HLSLPROGRAM',
+      '    half4 LocalHelper(half4 v) { return v; }',
+      '    half4 Frag(float4 pos : POSITION) : SV_Target {',
+      '        float4 h = TransformWorldToHClip(pos.xyz);',
+      '        return LocalHelper(h);',
+      '    }',
+      '    ENDHLSL } }',
+      '}',
+    ].join('\n');
+    const graph = new IncludeDependencyGraph(ctx);
+    const doc = makeDoc(shaderPath, code);
+    const diags = collectComputeAndShaderLabDiagnostics(doc, graph);
+    expect(
+      diags.some(
+        (d) =>
+          d.severity === vscode.DiagnosticSeverity.Error &&
+          d.message.includes('TransformWorldToHClip'),
+      ),
+    ).toBe(true);
+    // LocalHelper is declared in the same file -> must NOT be flagged
+    expect(diags.some((d) => d.message.includes('LocalHelper'))).toBe(false);
+
+    const live = runShaderLiveTest(doc, graph);
+    expect(live.errorCount).toBeGreaterThanOrEqual(1);
+  });
+
+  it('detects structural HLSL syntax errors (empty RHS `= ;`, unclosed `(` before `;`) and unifies built-in .cginc filtering in LiveTest', () => {
+    const ctx = createTempProject();
+    const shaderPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'SyntaxCheck.shader');
+    const brokenCode = [
+      'Shader "Custom/SyntaxCheck"',
+      '{',
+      '    SubShader { Pass { HLSLPROGRAM',
+      '    #include "UnityCG.cginc"',
+      '    half4 Frag(float4 pos : POSITION) : SV_Target {',
+      '        half4 c2 = ;',
+      '        half4 c3 = c2 * (1.0 - pos.z;',
+      '        for (int i = 0; i < 4; i++) { c3 += 0.1; }',
+      '        return c3;',
+      '    }',
+      '    ENDHLSL } }',
+      '}',
+    ].join('\n');
+    const graph = new IncludeDependencyGraph(ctx);
+    const doc = makeDoc(shaderPath, brokenCode);
+    const live = runShaderLiveTest(doc, graph);
+
+    // Built-in UnityCG.cginc must NOT be reported as unresolved when cgIncludesPath is unset
+    expect(live.unresolvedIncludeCount).toBe(0);
+    expect(live.summaryLines.some((l) => l.includes('미해결 #include "UnityCG.cginc"'))).toBe(false);
+
+    // Empty RHS (`half4 c2 = ;`) and unclosed `(` before `;` (`(1.0 - pos.z;`) must be caught
+    expect(live.diagnostics.some((d) => d.range.start.line === 5 && d.message.includes('표현식(피연산자)이 비어 있습니다'))).toBe(true);
+    expect(live.diagnostics.some((d) => d.range.start.line === 6 && d.message.includes("닫히지 않은 '('"))).toBe(true);
+
+    // Valid `for (int i = 0; i < 4; i++)` must NOT trigger a false positive
+    expect(live.diagnostics.some((d) => d.range.start.line === 7)).toBe(false);
+  });
+
+  it('detects missing trailing semicolon on HLSL variable initializers while allowing valid multiline expressions', () => {
+    const ctx = createTempProject();
+    const shaderPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'MissingSemi.shader');
+    const code = [
+      'Shader "Custom/MissingSemi"',
+      '{',
+      '    SubShader { Pass { HLSLPROGRAM',
+      '    half4 Frag(float4 pos : POSITION) : SV_Target {',
+      '        half4 c1 = half4(1, 1, 1, 1)',
+      '        half4 c2 = c1',
+      '            * (1.0 - pos.z);',
+      '        return c2;',
+      '    }',
+      '    ENDHLSL } }',
+      '}',
+    ].join('\n');
+    const graph = new IncludeDependencyGraph(ctx);
+    const live = runShaderLiveTest(makeDoc(shaderPath, code), graph);
+
+    // Line 4 (`half4 c1 = half4(1, 1, 1, 1)`) is missing ';'
+    expect(
+      live.diagnostics.some(
+        (d) => d.range.start.line === 4 && d.message.includes("세미콜론(';')이 누락되었습니다"),
+      ),
+    ).toBe(true);
+
+    // Lines 5-6 (`half4 c2 = c1\n * (1.0 - pos.z);`) are a valid multiline expression -> NO false positive
+    expect(live.diagnostics.some((d) => d.range.start.line === 5)).toBe(false);
   });
 });

@@ -15,6 +15,7 @@ import {
   blankShaderCommentsPreservingLayout,
   extractVirtualHlslDocument,
 } from '../../../shader-lsp/src/parser/shaderLabVirtualDoc.ts';
+import { UNITY_BUILTIN_MACROS } from '../../../shader-lsp/src/parser/unityHlslMacroPrepass.ts';
 import { isShaderFilePath, normalizePathKey } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
 import {
   extractCustomEditorDirectives,
@@ -1341,6 +1342,121 @@ const VALID_ZTEST_VALUES = new Set([
   'off',
 ]);
 
+export const BUILTIN_UNITY_CGINC_NAMES = new Set([
+  'unitycg.cginc',
+  'autolight.cginc',
+  'lighting.cginc',
+  'hlslsupport.cginc',
+  'unitypbslighting.cginc',
+  'unityshadervariables.cginc',
+  'unityshaderutilities.cginc',
+  'unityinstancing.cginc',
+  'unityglobalillumination.cginc',
+  'unityshadowlibrary.cginc',
+  'unitystandardcore.cginc',
+  'unitystandardcoreforward.cginc',
+  'unitystandardcoreforwardsimple.cginc',
+  'unitystandardinput.cginc',
+  'unitystandardbrdf.cginc',
+  'unitystandardutils.cginc',
+  'unitystandardconfig.cginc',
+  'unitystandardmeta.cginc',
+  'unitystandardshadow.cginc',
+  'unityimageeffects.cginc',
+  'unitymetapass.cginc',
+  'unityui.cginc',
+  'unitysprites.cginc',
+  'unitydeferredlibrary.cginc',
+  'unitygbuffer.cginc',
+  'unitylightingcommon.cginc',
+  'unitybuiltin3xtreelibrary.cginc',
+  'unitybuiltin2xtreelibrary.cginc',
+  'unitycustomrendertexture.cginc',
+  'terrainengine.cginc',
+  'terrainsplatmapcommon.cginc',
+  'speedtreecommon.cginc',
+  'speedtree8common.cginc',
+  'speedtreewind.cginc',
+  'tessellation.cginc',
+]);
+
+export function isBuiltInUnityCginc(includePath: string): boolean {
+  const trimmed = includePath.trim().replace(/\\/g, '/').toLowerCase();
+  return !trimmed.includes('/') && BUILTIN_UNITY_CGINC_NAMES.has(trimmed);
+}
+
+export interface UnifiedShaderDiagnosticsResult {
+  readonly includeDiags: vscode.Diagnostic[];
+  readonly semanticDiags: vscode.Diagnostic[];
+  readonly unityLogDiags: vscode.Diagnostic[];
+  readonly diagnostics: vscode.Diagnostic[];
+  readonly unresolvedIncludes: Array<{
+    fromUri: string;
+    fromFile: string;
+    includePath: string;
+    line: number;
+    startCol: number;
+    endCol: number;
+  }>;
+  readonly reachableFileCount: number;
+}
+
+export function collectUnifiedShaderDiagnostics(
+  doc: vscode.TextDocument,
+  shaderGraph: IncludeDependencyGraph,
+  unityShaderLogProvider?: { getDiagnosticsForDocument(doc: vscode.TextDocument): vscode.Diagnostic[] },
+): UnifiedShaderDiagnosticsResult {
+  const uriStr = doc.uri.toString();
+  shaderGraph.setOpenDocumentContent(uriStr, doc.getText());
+  const walk = shaderGraph.collectReachableFiles(uriStr);
+  const docKey = normalizePathKey(uriStr);
+  const hasCgIncludes = Boolean(shaderGraph.getResolver().getContext().cgIncludesPath);
+
+  const unresolvedIncludes = walk.unresolvedIncludes.filter((u) => {
+    if (u.fromUri !== uriStr && normalizePathKey(u.fromFile) !== docKey) {
+      return false;
+    }
+    if (!hasCgIncludes && isBuiltInUnityCginc(u.includePath)) {
+      return false;
+    }
+    return true;
+  });
+
+  const includeDiags = unresolvedIncludes.map(
+    (u) =>
+      new vscode.Diagnostic(
+        new vscode.Range(u.line, u.startCol, u.line, u.endCol),
+        `[UnitySense] 해석할 수 없는 유니티 셰이더 include 경로입니다: "${u.includePath}"`,
+        vscode.DiagnosticSeverity.Error,
+      ),
+  );
+
+  let semanticDiags: vscode.Diagnostic[] = [];
+  try {
+    semanticDiags = collectComputeAndShaderLabDiagnostics(doc, shaderGraph);
+  } catch {
+    semanticDiags = [];
+  }
+
+  let unityLogDiags: vscode.Diagnostic[] = [];
+  if (unityShaderLogProvider) {
+    try {
+      unityLogDiags = unityShaderLogProvider.getDiagnosticsForDocument(doc);
+    } catch {
+      unityLogDiags = [];
+    }
+  }
+
+  return {
+    includeDiags,
+    semanticDiags,
+    unityLogDiags,
+    diagnostics: [...includeDiags, ...semanticDiags, ...unityLogDiags],
+    unresolvedIncludes,
+    reachableFileCount: walk.files.length,
+  };
+}
+
 export function collectComputeAndShaderLabDiagnostics(
   doc: vscode.TextDocument,
   shaderGraph: IncludeDependencyGraph,
@@ -1830,5 +1946,268 @@ export function collectComputeAndShaderLabDiagnostics(
     }
   }
 
+  // 1-4. Detect case-mistyped HLSL built-in intrinsic calls and general undeclared HLSL calls/macros
+  const hlslTargetText = virtualDoc.isShaderLab ? virtualDoc.virtualHlsl : text;
+  const hlslStrippedLines = stripCommentsAndStringsByLine(hlslTargetText.split(/\r?\n/));
+  const docUriStr = doc.uri.toString();
+  const docKey = normalizePathKey(docUriStr);
+  const hasCgIncludes = Boolean(shaderGraph.getResolver().getContext().cgIncludesPath);
+  const hasAllIncludesResolved =
+    shaderGraph !== undefined &&
+    shaderGraph
+      .collectReachableFiles(docUriStr)
+      .unresolvedIncludes.filter((u) => {
+        if (u.fromUri !== docUriStr && normalizePathKey(u.fromFile) !== docKey) return false;
+        if (!hasCgIncludes && isBuiltInUnityCginc(u.includePath)) return false;
+        return true;
+      }).length === 0;
+
+  // 1-4a. Structural HLSL syntax checks: () / [] balance and empty RHS / dangling binary operator before ';'
+  const syntaxBlockRanges = virtualDoc.isShaderLab
+    ? virtualDoc.blocks.map((b) => ({ start: b.startLine, end: b.endLine }))
+    : [{ start: 0, end: Math.max(0, hlslStrippedLines.length - 1) }];
+
+  const emptyRhsOrDanglingOpRe = /(?:(?<![=!<>+\-*/%&|^])=|(?:[+\-*/%&|^]=)|(?<!\+)\+|(?<!-)-|[*/%]|&&|\|\|)\s*;/g;
+  const varInitStmtRe =
+    /^\s*(?:const\s+|static\s+)?(?:float|half|fixed|real|int|uint|bool|double|min16float)[1-4]?(?:x[1-4])?\s+[A-Za-z_][A-Za-z0-9_]*\s*=/;
+  const returnStmtRe = /^\s*return\b/;
+  const lineIncompleteEndRe = /[;,{}[(\+\-*/%?:=&|^<>.\\]$/;
+  const nextLineContinuationRe = /^[+\-*/%?:=&|^<>.,)\];]/;
+
+  for (const blk of syntaxBlockRanges) {
+    const parenStack: Array<{ ch: '(' | '['; line: number; col: number; isForHeader: boolean }> = [];
+    let inPreprocCont = false;
+    for (let ln = blk.start; ln <= blk.end && ln < hlslStrippedLines.length; ln++) {
+      const hlslLine = hlslStrippedLines[ln] ?? '';
+      if (inPreprocCont) {
+        inPreprocCont = hlslLine.trimEnd().endsWith('\\');
+        continue;
+      }
+      if (/^\s*#/.test(hlslLine)) {
+        inPreprocCont = hlslLine.trimEnd().endsWith('\\');
+        continue;
+      }
+
+      emptyRhsOrDanglingOpRe.lastIndex = 0;
+      let em: RegExpExecArray | null;
+      while ((em = emptyRhsOrDanglingOpRe.exec(hlslLine)) !== null) {
+        diags.push(
+          new vscode.Diagnostic(
+            new vscode.Range(ln, em.index, ln, em.index + em[0].length),
+            `[UnitySense] 구문 오류: ';' 앞에 표현식(피연산자)이 비어 있습니다.`,
+            vscode.DiagnosticSeverity.Error,
+          ),
+        );
+      }
+
+      for (let col = 0; col < hlslLine.length; col++) {
+        const ch = hlslLine[col];
+        if (ch === '(' || ch === '[') {
+          const isForHeader = ch === '(' && /\bfor\s*$/.test(hlslLine.slice(0, col));
+          parenStack.push({ ch, line: ln, col, isForHeader });
+        } else if (ch === ')' || ch === ']') {
+          const expectedOpen: '(' | '[' = ch === ')' ? '(' : '[';
+          const top = parenStack[parenStack.length - 1];
+          if (!top || top.ch !== expectedOpen) {
+            diags.push(
+              new vscode.Diagnostic(
+                new vscode.Range(ln, col, ln, col + 1),
+                `[UnitySense] 구문 오류: 짝이 맞지 않는 '${ch}'가 발견되었습니다.`,
+                vscode.DiagnosticSeverity.Error,
+              ),
+            );
+          } else {
+            parenStack.pop();
+          }
+        } else if (ch === ';') {
+          const top = parenStack[parenStack.length - 1];
+          if (top && !top.isForHeader) {
+            diags.push(
+              new vscode.Diagnostic(
+                new vscode.Range(top.line, top.col, top.line, top.col + 1),
+                `[UnitySense] 구문 오류: 세미콜론(';') 전에 닫히지 않은 '${top.ch}'가 있습니다.`,
+                vscode.DiagnosticSeverity.Error,
+              ),
+            );
+            while (parenStack.length > 0 && !parenStack[parenStack.length - 1].isForHeader) {
+              parenStack.pop();
+            }
+          }
+        }
+      }
+
+      const trimmedEnd = hlslLine.trimEnd();
+      if (
+        parenStack.length === 0 &&
+        trimmedEnd.length > 0 &&
+        (varInitStmtRe.test(trimmedEnd) || returnStmtRe.test(trimmedEnd)) &&
+        !lineIncompleteEndRe.test(trimmedEnd)
+      ) {
+        let nextNonEmpty = '';
+        for (let look = ln + 1; look <= blk.end && look < hlslStrippedLines.length; look++) {
+          const candidate = (hlslStrippedLines[look] ?? '').trim();
+          if (!candidate || candidate.startsWith('#')) continue;
+          nextNonEmpty = candidate;
+          break;
+        }
+        if (!nextNonEmpty || !nextLineContinuationRe.test(nextNonEmpty)) {
+          const endCol = trimmedEnd.length;
+          diags.push(
+            new vscode.Diagnostic(
+              new vscode.Range(ln, Math.max(0, endCol - 1), ln, endCol),
+              `[UnitySense] 구문 오류: 문장 끝에 세미콜론(';')이 누락되었습니다.`,
+              vscode.DiagnosticSeverity.Error,
+            ),
+          );
+        }
+      }
+    }
+
+    for (const unclosed of parenStack) {
+      diags.push(
+        new vscode.Diagnostic(
+          new vscode.Range(unclosed.line, unclosed.col, unclosed.line, unclosed.col + 1),
+          `[UnitySense] 구문 오류: 닫히지 않은 '${unclosed.ch}'가 있습니다.`,
+          vscode.DiagnosticSeverity.Error,
+        ),
+      );
+    }
+  }
+
+  // Collect locally declared function/macro names so same-file helpers are never flagged
+  const localDeclaredNames = new Set<string>();
+  const localDeclRe =
+    /(?:^|\s)(?:void|bool|int|uint|float|half|real|double|fixed|min16float|struct|[A-Za-z_][A-Za-z0-9_]*(?:<[A-Za-z0-9_,\s]+>)?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/;
+  const defineDeclRe = /^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)/;
+  for (const hlslLine of hlslStrippedLines) {
+    const dm = defineDeclRe.exec(hlslLine);
+    if (dm) {
+      localDeclaredNames.add(dm[1]);
+      continue;
+    }
+    const fm = localDeclRe.exec(hlslLine);
+    if (fm && fm[1]) {
+      localDeclaredNames.add(fm[1]);
+    }
+  }
+
+  const callRe = /(?<![.\w])([A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
+  for (let lineIdx = 0; lineIdx < hlslStrippedLines.length; lineIdx++) {
+    const hlslLine = hlslStrippedLines[lineIdx];
+    if (!hlslLine || /^\s*#/.test(hlslLine)) continue;
+    callRe.lastIndex = 0;
+    let cm: RegExpExecArray | null;
+    while ((cm = callRe.exec(hlslLine)) !== null) {
+      const fnName = cm[1];
+      const beforeCall = hlslLine.slice(0, cm.index);
+      // Skip HLSL attributes like [numthreads(8, 8, 1)]
+      if (/\[\s*$/.test(beforeCall)) continue;
+      // Skip function declarations/prototypes like `float4 Vert(...)` or `inline void Foo(...)`
+      if (/(?:^|\s)(?:[A-Za-z_][A-Za-z0-9_<>]*|\])\s+$/.test(beforeCall)) {
+        const prevWordMatch = /([A-Za-z_][A-Za-z0-9_]*)\s+$/.exec(beforeCall);
+        if (prevWordMatch && prevWordMatch[1] !== 'return') {
+          continue;
+        }
+      }
+
+      const canonical = HLSL_INTRINSIC_CANONICAL_MAP.get(fnName.toLowerCase());
+      if (canonical && fnName !== canonical) {
+        const visibleMatches =
+          shaderGraph?.findSymbolsVisibleFrom(docUriStr, fnName, lineIdx) ?? [];
+        if (visibleMatches.some((s) => s.name === fnName)) continue;
+        diags.push(
+          new vscode.Diagnostic(
+            new vscode.Range(lineIdx, cm.index, lineIdx, cm.index + fnName.length),
+            `[UnitySense] HLSL 내장 함수는 대소문자를 구분합니다: '${fnName}'은(는) 선언되지 않은 식별자입니다. '${canonical}'을(를) 사용하세요.`,
+            vscode.DiagnosticSeverity.Error,
+          ),
+        );
+        continue;
+      }
+
+      if (
+        hasAllIncludesResolved &&
+        !HLSL_KNOWN_CALLABLE_NAMES.has(fnName) &&
+        !localDeclaredNames.has(fnName)
+      ) {
+        const visibleMatches =
+          shaderGraph.findSymbolsVisibleFrom(docUriStr, fnName, lineIdx);
+        if (visibleMatches.length === 0) {
+          diags.push(
+            new vscode.Diagnostic(
+              new vscode.Range(lineIdx, cm.index, lineIdx, cm.index + fnName.length),
+              `[UnitySense] 선언되지 않은 HLSL 함수 또는 매크로 '${fnName}'입니다. 철자 또는 누락된 #include를 확인하세요.`,
+              vscode.DiagnosticSeverity.Error,
+            ),
+          );
+        }
+      }
+    }
+  }
+
   return diags;
+}
+
+const HLSL_INTRINSIC_CANONICAL_MAP = new Map<string, string>(
+  [
+    'smoothstep', 'lerp', 'clamp', 'saturate', 'normalize', 'dot', 'cross', 'length', 'distance',
+    'pow', 'sqrt', 'rsqrt', 'abs', 'min', 'max', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan',
+    'atan2', 'floor', 'ceil', 'round', 'trunc', 'frac', 'step', 'mul', 'reflect', 'refract',
+    'ddx', 'ddy', 'fwidth', 'exp', 'exp2', 'log', 'log2', 'sign', 'fmod', 'modf', 'all', 'any',
+    'clip', 'tex2D', 'tex2Dlod', 'tex2Dproj', 'tex3D', 'texCUBE', 'asfloat', 'asint', 'asuint',
+    'isnan', 'isinf', 'isfinite', 'mad', 'rcp', 'sincos', 'degrees', 'radians', 'transpose',
+    'determinant',
+  ].map((fn) => [fn.toLowerCase(), fn]),
+);
+
+const HLSL_KNOWN_CALLABLE_NAMES = new Set<string>([
+  ...HLSL_INTRINSIC_CANONICAL_MAP.values(),
+  ...UNITY_BUILTIN_MACROS.map((m) => m.name),
+  'if', 'for', 'while', 'switch', 'return', 'sizeof', 'defined', 'discard',
+  'bool', 'bool2', 'bool3', 'bool4',
+  'int', 'int2', 'int3', 'int4',
+  'uint', 'uint2', 'uint3', 'uint4',
+  'float', 'float2', 'float3', 'float4',
+  'float2x2', 'float3x3', 'float4x4', 'float3x4', 'float4x3',
+  'half', 'half2', 'half3', 'half4', 'half2x2', 'half3x3', 'half4x4',
+  'real', 'real2', 'real3', 'real4', 'real3x3', 'real4x4',
+  'fixed', 'fixed2', 'fixed3', 'fixed4',
+  'double', 'min16float', 'min16float2', 'min16float3', 'min16float4',
+  'SamplerState', 'SamplerComparisonState',
+  'InterlockedAdd', 'InterlockedAnd', 'InterlockedCompareExchange', 'InterlockedCompareStore',
+  'InterlockedExchange', 'InterlockedMax', 'InterlockedMin', 'InterlockedOr', 'InterlockedXor',
+  'GroupMemoryBarrier', 'GroupMemoryBarrierWithGroupSync',
+  'DeviceMemoryBarrier', 'DeviceMemoryBarrierWithGroupSync',
+  'AllMemoryBarrier', 'AllMemoryBarrierWithGroupSync',
+  'countbits', 'firstbithigh', 'firstbitlow', 'reversebits', 'f16tof32', 'f32tof16',
+  'ldexp', 'frexp', 'D3DCOLORtoUBYTE4', 'lit', 'dst', 'noise', 'tex1D', 'tex2Dbias', 'tex2Dgrad',
+]);
+
+const INCLUDE_COMPLETION_LINE_RE = /^\s*#\s*include(?:_with_pragmas)?\s*["<][^">]*$/;
+
+/**
+ * Returns a full-identifier replacement range when completing in the middle of an identifier
+ * (e.g. `Smooth|step` -> replace `Smoothstep` instead of inserting `Smootherstep` before `step`).
+ */
+export function computeShaderCompletionReplaceRange(
+  lineText: string,
+  line: number,
+  character: number,
+): vscode.Range | undefined {
+  const beforeCursor = lineText.slice(0, character);
+  if (INCLUDE_COMPLETION_LINE_RE.test(beforeCursor)) {
+    return undefined;
+  }
+  let wordStart = character;
+  while (wordStart > 0 && /[A-Za-z0-9_]/.test(lineText[wordStart - 1])) {
+    wordStart--;
+  }
+  let wordEnd = character;
+  while (wordEnd < lineText.length && /[A-Za-z0-9_]/.test(lineText[wordEnd])) {
+    wordEnd++;
+  }
+  if (wordEnd <= character) {
+    return undefined;
+  }
+  return new vscode.Range(line, wordStart, line, wordEnd);
 }

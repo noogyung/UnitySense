@@ -1,8 +1,7 @@
 import * as vscode from 'vscode';
 import type { IncludeDependencyGraph } from '../../../shader-lsp/src/indexer/hlslIncludeGraph.ts';
 import { extractVirtualHlslDocument } from '../../../shader-lsp/src/parser/shaderLabVirtualDoc.ts';
-import { normalizePathKey } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
-import { collectComputeAndShaderLabDiagnostics, stripCommentsAndStringsByLine } from './shaderEditorProviders.ts';
+import { collectUnifiedShaderDiagnostics, stripCommentsAndStringsByLine } from './shaderEditorProviders.ts';
 import { analyzeShaderVariants, isShaderDocument } from './shaderKeywordContextStatusBar.ts';
 
 export type ShaderLoadGrade = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
@@ -255,43 +254,29 @@ let sharedOutputChannel: vscode.OutputChannel | undefined;
 export function runShaderLiveTest(
   doc: vscode.TextDocument,
   shaderGraph: IncludeDependencyGraph,
+  unityShaderLogProvider?: { getDiagnosticsForDocument(doc: vscode.TextDocument): vscode.Diagnostic[] },
 ): ShaderLiveTestResult {
   const uriStr = doc.uri.toString();
   const text = doc.getText();
-  shaderGraph.setOpenDocumentContent(uriStr, text);
-
   const normPath = shaderGraph.normalizeFilePath(uriStr);
-  const normKey = normalizePathKey(normPath);
-  const walk = shaderGraph.collectReachableFiles(uriStr);
-  const unresolvedForDoc = walk.unresolvedIncludes.filter(
-    (u) => u.fromUri === uriStr || normalizePathKey(u.fromFile) === normKey,
-  );
-  const includeDiags = unresolvedForDoc.map(
-    (u) =>
-      new vscode.Diagnostic(
-        new vscode.Range(u.line, u.startCol, u.line, u.endCol),
-        `[UnitySense] 해석할 수 없는 유니티 셰이더 include 경로입니다: "${u.includePath}"`,
-        vscode.DiagnosticSeverity.Error,
-      ),
-  );
-  const semanticDiags = collectComputeAndShaderLabDiagnostics(doc, shaderGraph);
-  const diagnostics = [...includeDiags, ...semanticDiags];
+  const unified = collectUnifiedShaderDiagnostics(doc, shaderGraph, unityShaderLogProvider);
+  const diagnostics = unified.diagnostics;
   const variantInfo = analyzeShaderVariants(text);
   const performance = analyzeShaderPerformance(text, normPath);
 
-  const errorCount =
-    unresolvedForDoc.length +
-    semanticDiags.filter((d) => d.severity === vscode.DiagnosticSeverity.Error).length;
-  const warningCount = semanticDiags.filter(
+  const errorCount = diagnostics.filter(
+    (d) => d.severity === vscode.DiagnosticSeverity.Error,
+  ).length;
+  const warningCount = diagnostics.filter(
     (d) => d.severity === vscode.DiagnosticSeverity.Warning,
   ).length;
 
   const summaryLines: string[] = [
     `============================================================`,
-    `[UnitySense Shader Live Profiler] ${doc.fileName}`,
+    `[UnitySense Shader Live Profiler (정적 구문·성능 분석)] ${doc.fileName}`,
     `============================================================`,
     `▶ 종합 GPU 부하 등급: ${performance.loadGrade} (추정 비용 점수: ${performance.estimatedAluScore})`,
-    `▶ 정적 검증: 오류 ${errorCount}건 · 경고 ${warningCount}건 · Include ${walk.files.length}개`,
+    `▶ 정적 검증: 오류 ${errorCount}건 · 경고 ${warningCount}건 · Include ${unified.reachableFileCount}개`,
     `▶ 연산/메모리 상세:`,
     `   - 텍스처 샘플링(TMU): ${performance.textureSampleCount}회 (루프 내: ${performance.textureSampleInLoopCount}회)`,
     `   - 고비용 ALU(sin/cos/pow/sqrt 등): ${performance.expensiveMathCount}회 · 편미분(ddx/ddy): ${performance.derivativeCount}회`,
@@ -315,22 +300,22 @@ export function runShaderLiveTest(
       summaryLines.push(`   ✓ ${hint}`);
     }
   }
-  for (const u of unresolvedForDoc) {
+  for (const u of unified.unresolvedIncludes) {
     summaryLines.push(`  [ERROR Line ${u.line + 1}] 미해결 #include "${u.includePath}"`);
   }
-  for (const d of semanticDiags) {
+  for (const d of [...unified.semanticDiags, ...unified.unityLogDiags]) {
     const tag = d.severity === vscode.DiagnosticSeverity.Error ? 'ERROR' : 'WARN';
     summaryLines.push(`  [${tag} Line ${d.range.start.line + 1}] ${d.message}`);
   }
 
   return {
     filePath: normPath,
-    unresolvedIncludeCount: unresolvedForDoc.length,
+    unresolvedIncludeCount: unified.unresolvedIncludes.length,
     diagnosticCount: diagnostics.length,
     errorCount,
     warningCount,
     totalVariants: variantInfo.totalVariants,
-    reachableFileCount: walk.files.length,
+    reachableFileCount: unified.reachableFileCount,
     diagnostics,
     performance,
     summaryLines,
@@ -341,6 +326,7 @@ export async function executeShaderLiveTestCommand(
   shaderGraph: IncludeDependencyGraph,
   diagnosticCollection: vscode.DiagnosticCollection,
   outputChannel?: vscode.OutputChannel,
+  unityShaderLogProvider?: { getDiagnosticsForDocument(doc: vscode.TextDocument): vscode.Diagnostic[] },
 ): Promise<ShaderLiveTestResult | null> {
   const editor = vscode.window.activeTextEditor;
   if (!editor || !isShaderDocument(editor.document)) {
@@ -349,8 +335,30 @@ export async function executeShaderLiveTestCommand(
   }
 
   const doc = editor.document;
-  const result = runShaderLiveTest(doc, shaderGraph);
-  diagnosticCollection.set(doc.uri, result.diagnostics);
+  const result = runShaderLiveTest(doc, shaderGraph, unityShaderLogProvider);
+  let mergedDiagnostics = result.diagnostics;
+  if (!unityShaderLogProvider) {
+    const existingDiags =
+      typeof (diagnosticCollection as unknown as { get?: (uri: vscode.Uri) => readonly vscode.Diagnostic[] }).get ===
+      'function'
+        ? (diagnosticCollection as unknown as { get: (uri: vscode.Uri) => readonly vscode.Diagnostic[] }).get(doc.uri) ?? []
+        : [];
+    const preservedUnityCompilerDiags = existingDiags.filter(
+      (d) => d.source === 'Unity Shader Compiler',
+    );
+    const seenKeys = new Set(
+      result.diagnostics.map((d) => `${d.range.start.line}|${d.message}`),
+    );
+    mergedDiagnostics = [...result.diagnostics];
+    for (const d of preservedUnityCompilerDiags) {
+      const key = `${d.range.start.line}|${d.message}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        mergedDiagnostics.push(d);
+      }
+    }
+  }
+  diagnosticCollection.set(doc.uri, mergedDiagnostics);
 
   let channel = outputChannel;
   if (!channel) {

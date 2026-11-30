@@ -318,7 +318,6 @@ export const RIDER_CSHARP_BASE_RULES: Readonly<Record<string, string>> = Object.
   'xmlDocCommentAttributeQuotes:csharp': '#C9A26D',
   'xmlDocCommentAttributeValue:csharp': '#C9A26D',
   'xmlDocCommentCDataSection:csharp': '#85C46C',
-  'excludedCode:csharp': '#6E7681',
 });
 
 export function buildRiderCSharpSemanticRules(distinguishStructs: boolean): Record<string, string> {
@@ -353,7 +352,9 @@ export function buildRiderTextMateRules(distinguishStructs: boolean): TextMateRu
     rules.push({
       name: `${MANAGED_RULE_PREFIX} Distinguished Structs`,
       scope: ['entity.name.type.struct.cs', 'entity.name.type.struct'],
-      settings: { foreground: RIDER_STRUCT_DISTINCT_COLOR },
+      settings: {
+        foreground: RIDER_STRUCT_DISTINCT_COLOR,
+      },
     });
   }
 
@@ -391,6 +392,17 @@ export class RiderHighlightingManager implements vscode.Disposable {
         }
       }),
     );
+
+    const winWithTheme = vscode.window as unknown as {
+      onDidChangeActiveColorTheme?: (cb: () => void) => vscode.Disposable;
+    };
+    if (typeof winWithTheme.onDidChangeActiveColorTheme === 'function') {
+      this.disposables.push(
+        winWithTheme.onDidChangeActiveColorTheme(() => {
+          void this.syncFromConfig();
+        }),
+      );
+    }
 
     await this.syncFromConfig();
   }
@@ -435,7 +447,7 @@ export class RiderHighlightingManager implements vscode.Disposable {
     if (this.updating) return;
     this.updating = true;
     try {
-      if (this.isEnabled()) {
+      if (this.isEnabled() && !this.isActiveLightTheme()) {
         await this.applyOverlay(this.shouldDistinguishStructs());
       } else {
         await this.removeOverlayIfApplied();
@@ -560,6 +572,12 @@ export class RiderHighlightingManager implements vscode.Disposable {
     );
   }
 
+  private isActiveLightTheme(): boolean {
+    const kind = (vscode.window as unknown as { activeColorTheme?: { kind?: number } })
+      .activeColorTheme?.kind;
+    return kind === 1 || kind === 4;
+  }
+
   private async applyOverlay(distinguishStructs: boolean): Promise<void> {
     const currentSemantic = this.readGlobalSemanticCustomizations();
     const currentSemanticRules: Record<string, unknown> = isPlainObject(currentSemantic.rules)
@@ -631,6 +649,13 @@ export class RiderHighlightingManager implements vscode.Disposable {
               : csharpOverrides.prevSemantic,
         });
       }
+    }
+
+    if (
+      currentSemanticRules['excludedCode:csharp'] === '#6E7681' &&
+      !Object.prototype.hasOwnProperty.call(existingBackup?.previousSemanticRules ?? {}, 'excludedCode:csharp')
+    ) {
+      delete currentSemanticRules['excludedCode:csharp'];
     }
 
     await this.writeGlobalSemanticCustomizations({

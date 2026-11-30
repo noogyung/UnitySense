@@ -157,4 +157,66 @@ describe('collectUnityCSharpDiagnostics', () => {
     const guardedDiags = await collectUnityCSharpDiagnostics(guardedMisplacedGui, makeCache());
     expect(guardedDiags.some((d) => d.code === 'UB1004')).toBe(false);
   });
+
+  it('skips UB1002 and UB1003 diagnostics inside inactive #if false preprocessor branches', async () => {
+    const doc = vscode.__mock.createTextDocument(
+      vscode.Uri.file('D:/Proj/Assets/Scripts/InactiveDiagSkip.cs'),
+      [
+        'using UnityEngine;',
+        'public class InactiveDiagSkip : MonoBehaviour',
+        '{',
+        '    void Update()',
+        '    {',
+        '#if false',
+        '        var rb = GetComponent<Rigidbody>();',
+        '        int h = Animator.StringToHash("Speed");',
+        '#else',
+        '        var cam = Camera.main;',
+        '#endif',
+        '    }',
+        '}',
+      ].join('\n'),
+      'csharp',
+    );
+    const diags = await collectUnityCSharpDiagnostics(doc, makeCache());
+    // Lines 6 & 7 (#if false) must be skipped; line 9 (#else active) still reports Camera.main (UB1002)
+    expect(diags.some((d) => d.range.start.line === 6 || d.range.start.line === 7)).toBe(false);
+    expect(diags.some((d) => d.range.start.line === 9 && d.code === 'UB1002')).toBe(true);
+  });
+
+  it('skips duplicate TS UB1002 when Roslyn already emitted UB1001 or UB1002 on the same line', async () => {
+    const doc = vscode.__mock.createTextDocument(
+      vscode.Uri.file('D:/Proj/Assets/Scripts/DedupePerf.cs'),
+      [
+        'using UnityEngine;',
+        'public class DedupePerf : MonoBehaviour',
+        '{',
+        '    void Update()',
+        '    {',
+        '        var cam = Camera.main;',
+        '    }',
+        '}',
+      ].join('\n'),
+      'csharp',
+    );
+    const roslynDiag = new vscode.Diagnostic(
+      new vscode.Range(5, 18, 5, 29),
+      "[UnitySense] 성능 민감 호출 경로(Update())에서 고비용 유니티 API 'Camera.main'이(가) 호출되었습니다.",
+      vscode.DiagnosticSeverity.Warning,
+    );
+    roslynDiag.code = 'UB1001';
+    roslynDiag.source = 'UnityBrain.Analyzers';
+
+    const langs = vscode.languages as unknown as {
+      getDiagnostics?: (uri: vscode.Uri) => vscode.Diagnostic[];
+    };
+    const prevGetDiags = langs.getDiagnostics;
+    langs.getDiagnostics = () => [roslynDiag];
+    try {
+      const diags = await collectUnityCSharpDiagnostics(doc, makeCache());
+      expect(diags.some((d) => d.code === 'UB1002' && d.range.start.line === 5)).toBe(false);
+    } finally {
+      langs.getDiagnostics = prevGetDiags;
+    }
+  });
 });

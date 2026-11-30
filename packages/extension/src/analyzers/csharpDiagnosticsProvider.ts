@@ -1,6 +1,10 @@
 import * as vscode from 'vscode';
 import type { ProjectSettingsCache } from '../contracts/index.ts';
 import { maskCSharpCommentsAndStrings } from '../completion/unityEventGenerator.ts';
+import {
+  collectCSharpProjectDefines,
+  evaluateCSharpInactiveRanges,
+} from '../editor/csharpPreprocessorDecorator.ts';
 
 const PERF_CRITICAL_METHODS = new Set([
   'Update',
@@ -203,6 +207,7 @@ export async function collectUnityCSharpDiagnostics(
   doc: vscode.TextDocument,
   cache: ProjectSettingsCache,
   hoverResolver: HoverTypeResolver = defaultHoverTypeResolver,
+  projectRoot = '',
 ): Promise<vscode.Diagnostic[]> {
   if (doc.languageId !== 'csharp') return [];
 
@@ -215,6 +220,13 @@ export async function collectUnityCSharpDiagnostics(
   const lines = text.split(/\r?\n/);
   const maskedText = maskCSharpCommentsAndStrings(text);
   const maskedLines = maskedText.split(/\r?\n/);
+  const projectDefines = projectRoot ? collectCSharpProjectDefines(projectRoot, fsPath) : undefined;
+  const inactiveRanges = evaluateCSharpInactiveRanges(text, projectDefines);
+  for (const r of inactiveRanges) {
+    for (let ln = r.startLine; ln <= r.endLine && ln < maskedLines.length; ln++) {
+      maskedLines[ln] = ' '.repeat(maskedLines[ln].length);
+    }
+  }
   const diags: vscode.Diagnostic[] = [];
 
   const isInEditorFolder = /[\\/]Editor[\\/]/i.test(fsPath);
@@ -250,11 +262,31 @@ export async function collectUnityCSharpDiagnostics(
   }
 
   // 1. UB1002: Performance-critical loop uncached lookups (GetComponent / Camera.main / Find*)
+  const roslynPerfLines = new Set<number>();
+  const getDiags = (
+    vscode.languages as unknown as {
+      getDiagnostics?: (uri: vscode.Uri) => readonly vscode.Diagnostic[];
+    }
+  ).getDiagnostics;
+  if (typeof getDiags === 'function') {
+    for (const existing of getDiags(doc.uri) ?? []) {
+      if (existing.source === 'UnitySense') continue;
+      const codeStr =
+        typeof existing.code === 'object' && existing.code !== null && 'value' in existing.code
+          ? String(existing.code.value)
+          : String(existing.code ?? '');
+      if (codeStr === 'UB1001' || codeStr === 'UB1002') {
+        roslynPerfLines.add(existing.range.start.line);
+      }
+    }
+  }
+
   const perfBlocks = findPerfCriticalMethodBlocks(maskedLines);
   const perfApiRe = /\b(GetComponent(?:InChildren|InParent)?s?(?:\s*<[^>]+>)?\s*\(|TryGetComponent(?:\s*<[^>]+>)?\s*\(|FindObject(?:s)?OfType(?:\s*<[^>]+>)?\s*\(|GameObject\.Find\s*\(|Camera\.main\b)/g;
 
   for (const block of perfBlocks) {
     for (let l = block.startLine; l <= block.endLine; l++) {
+      if (roslynPerfLines.has(l)) continue;
       const mLine = maskedLines[l] ?? '';
       perfApiRe.lastIndex = 0;
       let m: RegExpExecArray | null;

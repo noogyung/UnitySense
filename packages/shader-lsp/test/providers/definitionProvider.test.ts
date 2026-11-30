@@ -393,4 +393,43 @@ describe('ShaderDefinitionProvider', () => {
     expect(fragInDefs.length).toBe(1);
     expect(fragInDefs[0].range.start.line).toBe(varyTexLine);
   });
+
+  it('resolves #ifdef keyword F12 Go-to-Definition to #pragma multi_compile / shader_feature declaration', () => {
+    const { projectRoot, ctx } = setupDefinitionFixture();
+    const graph = new IncludeDependencyGraph(ctx);
+    const provider = new ShaderDefinitionProvider(graph);
+    const shaderPath = path.join(projectRoot, 'Assets', 'Shaders', 'PragmaKeywordDef.shader');
+    const shaderUri = pathToFileURL(shaderPath).toString();
+    const code = [
+      'Shader "UnityBrain/PragmaKeywordDef"',
+      '{',
+      '    SubShader',
+      '    {',
+      '        Pass',
+      '        {',
+      '            HLSLPROGRAM',
+      '            #pragma multi_compile _ _USE_CUSTOM_FOG',
+      '            half4 Frag() : SV_Target {',
+      '                #ifdef _USE_CUSTOM_FOG',
+      '                return 1;',
+      '                #endif',
+      '                return 0;',
+      '            }',
+      '            ENDHLSL',
+      '        }',
+      '    }',
+      '}',
+    ].join('\n');
+
+    const lines = code.split('\n');
+    const ifdefLine = lines.findIndex((l) => l.includes('#ifdef _USE_CUSTOM_FOG'));
+    const pragmaLine = lines.findIndex((l) => l.includes('#pragma multi_compile'));
+    const col = lines[ifdefLine].indexOf('_USE_CUSTOM_FOG') + 2;
+
+    const defs = provider.provideDefinition(shaderUri, { line: ifdefLine, character: col }, code);
+    expect(defs.length).toBe(1);
+    expect(defs[0].uri).toBe(shaderUri);
+    expect(defs[0].range.start.line).toBe(pragmaLine);
+    expect(defs[0].range.start.character).toBe(lines[pragmaLine].indexOf('_USE_CUSTOM_FOG'));
+  });
 });

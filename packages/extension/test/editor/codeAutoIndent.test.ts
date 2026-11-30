@@ -10,6 +10,7 @@ import {
   isPasteLikeChange,
   registerAutoIndentCommand,
 } from '../../src/editor/codeAutoIndent.ts';
+import { formatShaderText } from '../../src/shader/shaderFormatter.ts';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, '../../../..');
@@ -214,11 +215,120 @@ describe('codeAutoIndent', () => {
     ].join('\n');
 
     const indented = autoIndentText(raw, 'shader', { tabSize: 4, insertSpaces: true });
-    assert.ok(indented.includes('    Properties'));
-    assert.ok(indented.includes('        _MainTex ("Texture", 2D) = "white" {}'));
-    assert.ok(indented.includes('            HLSLPROGRAM'));
-    assert.ok(indented.includes('            #pragma vertex vert'));
-    assert.ok(indented.includes('                float4 vertex : POSITION;'));
+    const expected = [
+      'Shader "Custom/AutoIndent"',
+      '{',
+      '    Properties',
+      '    {',
+      '        _MainTex ("Texture", 2D) = "white" {}',
+      '    }',
+      '    SubShader',
+      '    {',
+      '        Pass',
+      '        {',
+      '            HLSLPROGRAM',
+      '            #pragma vertex vert',
+      '            CBUFFER_START(UnityPerMaterial)',
+      '                float4 _BaseColor;',
+      '            CBUFFER_END',
+      '            struct appdata',
+      '            {',
+      '                float4 vertex : POSITION;',
+      '            };',
+      '            ENDHLSL',
+      '        }',
+      '    }',
+      '}',
+    ].join('\n');
+    assert.equal(indented, expected);
+    assert.equal(autoIndentText(indented, 'shader', { tabSize: 4, insertSpaces: true }), indented);
+  });
+
+  it('does not spuriously indent HLSLPROGRAM, CBUFFER_START, or ShaderLab directives on save and matches shaderFormatter', () => {
+    const raw = [
+      'Shader "Custom/PolygonFog"',
+      '{',
+      'SubShader',
+      '{',
+      'Pass',
+      '{',
+      'Name "PolygonFog"',
+      'Tags { "LightMode" = "UniversalForward" }',
+      'ZWrite Off',
+      'Cull Off',
+      'Blend SrcAlpha OneMinusSrcAlpha',
+      'HLSLPROGRAM',
+      '#pragma target 3.5',
+      '#pragma vertex Vert',
+      '#pragma fragment Frag',
+      '#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"',
+      '#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"',
+      '',
+      'CBUFFER_START(UnityPerMaterial)',
+      'float4 _PolygonFogParams;',
+      'half4 _PolygonFogColor;',
+      'CBUFFER_END',
+      'struct Attributes',
+      '{',
+      'float4 positionOS : POSITION;',
+      'UNITY_VERTEX_INPUT_INSTANCE_ID',
+      'float2 uv : TEXCOORD0;',
+      '};',
+      'half4 Frag(Varyings IN) : SV_Target',
+      '{',
+      'return _PolygonFogColor;',
+      '}',
+      'ENDHLSL',
+      '}',
+      '}',
+      '}',
+    ].join('\n');
+
+    const expected = [
+      'Shader "Custom/PolygonFog"',
+      '{',
+      '    SubShader',
+      '    {',
+      '        Pass',
+      '        {',
+      '            Name "PolygonFog"',
+      '            Tags { "LightMode" = "UniversalForward" }',
+      '            ZWrite Off',
+      '            Cull Off',
+      '            Blend SrcAlpha OneMinusSrcAlpha',
+      '            HLSLPROGRAM',
+      '            #pragma target 3.5',
+      '            #pragma vertex Vert',
+      '            #pragma fragment Frag',
+      '            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"',
+      '            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"',
+      '',
+      '            CBUFFER_START(UnityPerMaterial)',
+      '                float4 _PolygonFogParams;',
+      '                half4 _PolygonFogColor;',
+      '            CBUFFER_END',
+      '            struct Attributes',
+      '            {',
+      '                float4 positionOS : POSITION;',
+      '                UNITY_VERTEX_INPUT_INSTANCE_ID',
+      '                float2 uv : TEXCOORD0;',
+      '            };',
+      '            half4 Frag(Varyings IN) : SV_Target',
+      '            {',
+      '                return _PolygonFogColor;',
+      '            }',
+      '            ENDHLSL',
+      '        }',
+      '    }',
+      '}',
+    ].join('\n');
+
+    const indented = autoIndentText(raw, 'shader', { tabSize: 4, insertSpaces: true });
+    assert.equal(indented, expected);
+    // Idempotent on subsequent saves
+    assert.equal(autoIndentText(indented, 'shader', { tabSize: 4, insertSpaces: true }), indented);
+    // Consistent with shaderFormatter.ts
+    assert.equal(formatShaderText(raw, { tabSize: 4, insertSpaces: true }), expected);
   });
 
   it('auto-indents pasted multi-line and single-line code while ignoring normal typing, mid-line completion, and Undo/Redo', async () => {
@@ -251,6 +361,29 @@ describe('codeAutoIndent', () => {
       vscode.window.activeTextEditor = editor;
 
       const manager = new CodeAutoIndentManager();
+
+      // 0. Defaults are false (Off) and do not mutate document on paste until enabled
+      assert.equal(manager.isEnabled(), false);
+      assert.equal(manager.isOnPasteEnabled(), false);
+      assert.equal(manager.isOnSaveEnabled(), false);
+
+      const multiLinePasteBeforeEnable: vscode.TextDocumentContentChangeEvent = {
+        range: new vscode.Range(4, 0, 4, 0),
+        rangeOffset: doc.offsetAt(new vscode.Position(4, 0)),
+        rangeLength: 0,
+        text: 'int a = 1;\nif (a > 0)\n{\na++;\n}',
+      };
+      vscode.__mock.emitters.onDidChangeTextDocument.fire({
+        document: doc,
+        contentChanges: [multiLinePasteBeforeEnable],
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(content, initialLines.join('\n'));
+
+      // Enable autoIndent settings explicitly for paste tests
+      vscode.__mock.configStore.set('unitySense.autoIndent.enabled', true);
+      vscode.__mock.configStore.set('unitySense.autoIndent.onPaste', true);
+      vscode.__mock.configStore.set('unitySense.autoIndent.onSave', true);
 
       // 1. Multi-line paste change
       const multiLinePaste: vscode.TextDocumentContentChangeEvent = {

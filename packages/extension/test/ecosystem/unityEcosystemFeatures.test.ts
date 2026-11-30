@@ -507,4 +507,91 @@ describe('Unity Ecosystem Features (Asmdef, UI Toolkit, Editor Integration)', ()
     const refsLine = content.split('\n').findIndex((l) => l.includes('"references"'));
     expect(diags[0].range.start.line).toBeGreaterThan(refsLine);
   });
+
+  it('replaces full token range on mid-word USS and unquoted asmdef completions', () => {
+    const root = createTempProject();
+    const ussPath = path.join(root, 'Assets', 'UI', 'MidWord.uss');
+    fs.mkdirSync(path.dirname(ussPath), { recursive: true });
+    const ussSrc = [
+      '.my-button:hover {',
+      '  flex-direction: row;',
+      '}',
+    ].join('\n');
+    const ussDoc = vscode.__mock.createTextDocument(vscode.Uri.file(ussPath), ussSrc, 'uss');
+    const ussProvider = new UnityUssCompletionProvider(() => [
+      { assetPath: path.join(root, 'Assets', 'UI', 'Main.uxml'), className: 'my-button' },
+    ]);
+
+    // Pseudo-state mid-word: `:hov|er`
+    const pseudoItems = ussProvider.provideCompletionItems(ussDoc, new vscode.Position(0, 14)) ?? [];
+    expect(pseudoItems.length).toBeGreaterThan(0);
+    const hoverRange = pseudoItems[0].range as vscode.Range;
+    expect(hoverRange.start.character).toBe(11);
+    expect(hoverRange.end.character).toBe(16);
+
+    // Class selector mid-word: `.my-|button`
+    const clsItems = ussProvider.provideCompletionItems(ussDoc, new vscode.Position(0, 4)) ?? [];
+    expect(clsItems.length).toBeGreaterThan(0);
+    const clsRange = clsItems[0].range as vscode.Range;
+    expect(clsRange.start.character).toBe(1);
+    expect(clsRange.end.character).toBe(10);
+
+    // Property mid-word with trailing colon: `flex-|direction: row;`
+    const propItems = ussProvider.provideCompletionItems(ussDoc, new vscode.Position(1, 7)) ?? [];
+    const flexProp = propItems.find((i) => i.label === 'flex-direction');
+    expect(flexProp).toBeDefined();
+    const propRange = flexProp?.range as vscode.Range;
+    expect(propRange.start.character).toBe(2);
+    expect(propRange.end.character).toBe(16);
+    expect(flexProp?.insertText).toBe('flex-direction');
+
+    // Unquoted asmdef mid-word: `Game.Co|re`
+    const targetAsm = path.join(root, 'Assets', 'Core', 'Game.Core.asmdef');
+    fs.mkdirSync(path.dirname(targetAsm), { recursive: true });
+    fs.writeFileSync(targetAsm, JSON.stringify({ name: 'Game.Core' }), 'utf8');
+    const appAsm = path.join(root, 'Assets', 'App', 'Game.App.asmdef');
+    fs.mkdirSync(path.dirname(appAsm), { recursive: true });
+    const asmSrc = '{\n  "name": "Game.App",\n  "references": [\n    Game.Core\n  ]\n}';
+    fs.writeFileSync(appAsm, asmSrc, 'utf8');
+    const asmProvider = new UnityAsmdefProvider(root);
+    const asmDoc = vscode.__mock.createTextDocument(vscode.Uri.file(appAsm), asmSrc, 'json');
+    const asmItems = asmProvider.provideCompletionItems(asmDoc, new vscode.Position(3, 11)) ?? [];
+    const coreItem = asmItems.find((i) => i.label === 'Game.Core');
+    expect(coreItem).toBeDefined();
+    const asmRange = coreItem?.range as vscode.Range;
+    expect(asmRange.start.character).toBe(4);
+    expect(asmRange.end.character).toBe(13);
+  });
+
+  it('ignores Library/PackageCache in collectUiToolkitElements and sets filterText/sortText for hyphenated USS selectors', () => {
+    const root = createTempProject();
+    const pkgUss = path.join(root, 'Library', 'PackageCache', 'com.unity.searcher@1.0.0', 'Searcher.uss');
+    fs.mkdirSync(path.dirname(pkgUss), { recursive: true });
+    fs.writeFileSync(pkgUss, '.Active {}\n.Batch {}\n', 'utf8');
+
+    const localUxml = path.join(root, 'Assets', 'UI', 'AuditMidWord.uxml');
+    fs.mkdirSync(path.dirname(localUxml), { recursive: true });
+    fs.writeFileSync(localUxml, '<ui:UXML><ui:VisualElement class="my-button" /></ui:UXML>', 'utf8');
+
+    const otherUss = path.join(root, 'Assets', 'Other', 'Shared.uss');
+    fs.mkdirSync(path.dirname(otherUss), { recursive: true });
+    fs.writeFileSync(otherUss, '.my-other {}\n', 'utf8');
+
+    const collected = collectUiToolkitElements(root);
+    expect(collected.some((el) => el.className === 'my-button')).toBe(true);
+
+    const ussPath = path.join(root, 'Assets', 'UI', 'AuditMidWord.uss');
+    const ussSrc = '.my-butto';
+    const ussDoc = vscode.__mock.createTextDocument(vscode.Uri.file(ussPath), ussSrc, 'uss');
+    const ussProvider = new UnityUssCompletionProvider(() => collected);
+    // Cursor between `b` and `u`: `.my-b|utto`
+    const items = ussProvider.provideCompletionItems(ussDoc, new vscode.Position(0, 5)) ?? [];
+    expect(items.some((i) => i.label === 'Active' || i.label === 'Batch')).toBe(false);
+    const myBtn = items.find((i) => i.label === 'my-button');
+    expect(myBtn).toBeDefined();
+    expect(myBtn?.filterText).toBe('my-button');
+    expect((myBtn?.range as vscode.Range).start.character).toBe(1);
+    expect((myBtn?.range as vscode.Range).end.character).toBe(9);
+    expect(myBtn?.sortText?.startsWith('0_')).toBe(true);
+  });
 });

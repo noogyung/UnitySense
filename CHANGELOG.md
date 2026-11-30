@@ -4,6 +4,56 @@ All notable changes to the **UnitySense** extension will be documented in this f
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-11-30
+
+### Added
+- **Shader/HLSL 자동완성 시 누락된 `#include` 자동 삽입 (`additionalTextEdits`)**:
+  - `GetMainLight`, `SampleSceneDepth`, `SampleSceneColor`, `TransformObjectToHClip`, `TEXTURE2D` 등 URP/CoreRP/Built-in 매크로·헬퍼 함수를 자동완성으로 수락할 때, 현재 셰이더 블록(또는 선행 `HLSLINCLUDE`)에 해당 헤더가 없으면 마지막 `#include`/`#pragma` 아래에 `#include "..."`를 자동으로 추가합니다.
+- **C# `#define` 및 비활성 `#if`/`#else` 분기 정의 이동(`F12`) · 구문 색상 보존 흐림 처리 (`CSharpInactiveBranchDecorator`)**:
+  - C# `#if` / `#elif` / `#undef` 지시문의 심볼에서 `F12` 시 파일 내 `#define` 또는 `ProjectSettings.asset` / `csc.rsp` / `.asmdef` 정의 위치로 이동합니다.
+  - C# 비활성 전처리기 분기(`#if` / `#else` 내부)에서도 `F12`가 동작하도록 동일 파일 선언 탐색 → 활성 분기 Roslyn 프록시(`vscode.executeDefinitionProvider`) → 워크스페이스 `.cs` 선언 탐색을 지원합니다.
+  - Rider Dark 하이라이팅에서 비활성 분기(`excludedCode:csharp`)를 단색 회색(`#6E7681`)으로 덮어쓰지 않고, 셰이더와 동일하게 `opacity: 0.45` 데코레이션으로 구문 색상을 유지한 채 흐리게 표시합니다.
+- **Shader `#ifdef`/`#ifndef` → `#pragma multi_compile` / `shader_feature` 정의 이동(`F12`)**:
+  - `#ifdef _USE_CUSTOM_FOG` 등 전처리기 조건문 키워드에서 `F12`를 누르면 현재 셰이더 및 `#include` 파일의 `#pragma multi_compile` / `shader_feature` 선언 위치로 이동합니다.
+
+### Changed
+- **자동 줄맞춤(`unitySense.autoIndent.*`) 기본값 `false`(Off)로 변경**:
+  - 협업 환경에서 저장·붙여넣기 시 의도치 않은 코드/들여쓰기 diff가 자동 생성되는 것을 방지하기 위해 `unitySense.autoIndent.enabled`, `unitySense.autoIndent.onPaste`, `unitySense.autoIndent.onSave`의 기본값을 `false`로 변경했습니다. 수동 정렬 명령(`[UnitySense] 코드 줄맞춤 자동 정렬`, `unitySense.autoIndentDocument`)은 설정과 무관하게 언제든 실행할 수 있습니다.
+
+### Fixed
+- **Windows CRLF(`\r\n`) `Editor.log` 바이트 오프셋 드리프트 수정 (에러 → 수정 → 재발생 사이클)**:
+  - `parseUnityShaderLog`가 `\r\n`을 제거하고 줄당 `+ 1`바이트만 더해 10,000줄 기준 10KB 이상 오프셋이 밀리던 버그를 수정해, 실제 개행 포함 바이트 길이를 정확히 누적(`currentOffset === logEndOffset`)함으로써 수정 후 재발생한 Unity 셰이더 에러도 누락 없이 즉시 표시됩니다.
+- **Unity 6 `ShaderImporter` 임포트 경계 파싱 · Windows NTFS `Editor.log` `mtimeMs` 지연 보정 · 포커스 복귀 즉시 갱신**:
+  - Unity 6의 `Importing 'GUID: ... - Path: ...' with importer (ShaderImporter)` 로그 형식을 임포트 시작 경계로 인식하도록 추가해 이전 재임포트의 좀비 에러가 남지 않고 최신 컴파일 에러(`cannot implicitly convert` 등)만 정확히 표시됩니다.
+  - Windows NTFS에서 Unity가 `Editor.log`를 열어 둔 채 버퍼링할 때 파일 `mtimeMs`가 즉시 갱신되지 않아 방금 기록된 새 에러가 다시 숨겨지던 문제를 수정하고(`lastLogGrowthWallClockMs`, `dismissedForDocMtime`), `onDidChangeWindowState` 포커스 복귀 시 즉시 셰이더 진단을 갱신합니다.
+- **`Editor.log` `Done importing asset:` 오류 삭제 버그 수정 및 HLSL 세미콜론 누락 검출**:
+  - Unity 6가 셰이더 컴파일 에러를 출력한 직후 항상 `Done importing asset:`을 기록할 때 기존 `SHADER_IMPORT_RE`가 방금 출력된 컴파일 에러(`cannot implicitly convert` 등)까지 즉시 삭제하던 문제를 수정하고 `prevMtime` 경쟁 조건을 제거했습니다.
+  - HLSL 변수 초기화/반환 문장 끝의 세미콜론 누락(`half4 c2 = _BaseColor * (1.0 - t)`)을 여러 줄 수식 오탐 없이 정적 구문 오류로 검출합니다.
+- **4대 아키텍처 통합 개선 (셰이더 통합 진단·구조 구문 검사 / `Editor.log` 대용량 오프셋 / `UB1001`·`UB1002` 비동기 레이스 / 라이트 테마 Rider Dark 자동 일시 중지)**:
+  - **셰이더 단일 진단 파이프라인 & HLSL 구조 구문 검사 (`collectUnifiedShaderDiagnostics`)**: `extension.ts`와 `Shader Live Test`가 동일한 진단 파이프라인을 공유하도록 통합해 `UnityCG.cginc` 등 내장 `.cginc` 오탐을 제거하고, `half4 c2 = ;`(빈 우변/연산자 뒤 `;`) 및 `(1.0 - t;`(괄호/대괄호 짝 불일치) 같은 HLSL 구조적 구문 오류를 정적 분석과 `Shader Live Test` 모두에서 즉시 검출합니다.
+  - **`Editor.log` 4MB 테일 절대 오프셋 보정 (`UnityShaderLogDiagnosticsProvider`)**: 4MB를 초과하는 대용량 `Editor.log`에서도 절대 파일 오프셋(`logEndOffset`)을 기준으로 `dismissedLogOffsetByFile`을 추적하도록 수정해 저장 이후 새로 발생한 Unity 셰이더 컴파일 에러가 누락되지 않습니다.
+  - **C# `UB1001`/`UB1002` 비동기 레이스 중복 제거 (`onDidChangeDiagnostics`)**: Roslyn 분석기가 비동기로 `UB1001`을 발행한 직후에도 `vscode.languages.onDidChangeDiagnostics` 리스너가 동일 줄의 중복 `UB1002` 진단을 즉시 정리합니다.
+  - **라이트 테마 임의 팔레트 제거 및 Rider Dark 자동 일시 중지**: 검증되지 않은 임의 라이트 테마 색상 덮어쓰기를 제거하고, VS Code가 라이트/고대비 라이트 테마일 때는 Rider Dark 오버레이를 자동 일시 중지해 VS Code 기본/사용자 라이트 테마를 보존하며 `CSharpInactiveBranchDecorator`도 라이트 테마에서는 `opacity: 0.45`만 적용합니다.
+- **USS 자동완성 `Library/PackageCache` 오염 제거 · 하이픈 선택자 치환 · HLSL 내장 함수 대소문자 오타 진단**:
+  - `collectUiToolkitElements` 및 USS 선택자 자동완성에서 `Library/PackageCache`(`Searcher.uss` 등) 내부 스타일을 제외하고, 현재 디렉터리 `.uxml` 클래스를 최우선 정렬하며 `filterText`를 지정해 `.my-b|utto` 같은 하이픈 포함 선택자도 중복 없이 치환되도록 수정했습니다.
+  - `collectComputeAndShaderLabDiagnostics`와 `Shader Live Test`가 `SmoothStep`, `Lerp` 등 대소문자가 틀린 HLSL 내장 함수 호출을 에러로 검출해 안내합니다.
+  - C# 비활성 분기 `F12`가 `Library/PackageCache` 탐색 시 대상 클래스명과 일치하는 파일명(`${TypeName}.cs`)을 최우선 스캔하도록 최적화했습니다.
+- **USS · `.asmdef` · 독립 `shader-lsp` 단어 중간 자동완성 치환 범위 보완**:
+  - USS(`:hov|er`, `.my-|btn`, `flex-|direction: row;`), `.asmdef` 따옴표 밖(`Game.Co|re`), 독립 `shader-lsp` 서버(`Smooth|step(...)`)에서도 단어 중간 자동완성 수락 시 뒷부분이 남지 않고 전체 식별자를 치환하도록 보완했습니다.
+- **Shader Live Test 진단 보존 & `Editor.log` 저장 전(`isDirty`) `syntax error` 즉시 정리**:
+  - `Shader Live Test` 실행 시 기존 `Unity Shader Compiler`(`Editor.log`) 진단을 지우지 않고 함께 유지하며, 미저장(`isDirty`) 상태에서 에러 줄을 수정하면 저장 전에도 오래된 `syntax error`를 즉시 제거합니다.
+- **C# 비활성 분기 라이트 테마 대응 · `.csproj`/`ProjectSettings` 감시 · 정적 분석 제외 · `PackageCache` F12**:
+  - `CSharpInactiveBranchDecorator`가 라이트/고대비 라이트 테마 팔레트를 자동 전환하고 `ProjectSettings.asset`/`*.rsp`/`*.csproj` 변경 시 비활성 분기를 즉시 재평가합니다.
+  - `collectUnityCSharpDiagnostics`가 `#if false` 등 비활성 전처리기 분기 내부를 건너뛰어 오탐을 방지하며, 비활성 분기 `F12`가 `Library/PackageCache/**/*.cs`까지 탐색합니다.
+- **Shader/HLSL 단어 중간 자동완성 시 뒷부분 중복 결합 수정 (`computeShaderCompletionReplaceRange`)**:
+  - `Smooth|step(...)`처럼 식별자 중간에서 자동완성을 수락할 때 기존 뒷부분(`step`)이 남아 `Smootherstepstep`처럼 합쳐지지 않고 전체 식별자(`Smoothstep`)를 깔끔하게 치환하도록 `CompletionItem.range`를 설정했습니다.
+- **오래된 Unity `Editor.log` 셰이더 컴파일 에러 잔존 수정 (`UnityShaderLogDiagnosticsProvider`)**:
+  - `Updating` / `Reimporting` / 작은따옴표 `Compiling shader '...'` 로그 패턴도 재임포트 정리 대상으로 인식하도록 확장했습니다.
+  - `.shader` 파일이 `Editor.log`보다 최신이거나, `undeclared identifier`·`redefinition`·`cannot open include file`·`Kernel not found` 대상이 이미 수정되어 문서에 더 이상 존재하지 않으면 오래된 `Unity Shader Compiler` 진단을 자동 제거하고, 줄이 밀린 경우 실제 식별자 줄로 재정렬해 무관한 줄(`return pos;` 등)에 잘못 표시되지 않도록 수정했습니다.
+- **ShaderLab / HLSL 저장·붙여넣기·포맷 시 `HLSLPROGRAM` 및 `CBUFFER_START` 들여쓰기 어긋남 수정**:
+  - `Pass` 내부의 `ZWrite Off`, `Cull Off`, `Blend ...` 등 세미콜론이 없는 ShaderLab 지시문이나 `#include`/`#pragma`, 빈 줄, `UNITY_VERTEX_INPUT_INSTANCE_ID` 같은 대문자 매크로가 다음 줄(`HLSLPROGRAM`, `CBUFFER_START`, 구조체 필드 등)을 연속 구문(continuation)으로 오인해 불필요하게 한 단계씩 더 들여쓰던 문제를 수정했습니다.
+  - `CBUFFER_START(...)`~`CBUFFER_END`, `UNITY_INSTANCING_BUFFER_START`~`_END`, `UNITY_DOTS_INSTANCING_START`~`_END` 매크로 블록을 `codeAutoIndent`와 `shaderFormatter` 양쪽에서 일관되게 인식하여 내부 필드는 +1단계 들여쓰고 `CBUFFER_END`는 시작 줄과 같은 깊이로 맞춥니다.
+
 ## [1.2.0] - 2026-11-26
 
 ### Added

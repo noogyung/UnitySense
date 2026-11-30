@@ -8,7 +8,14 @@ export interface ShaderFormatOptions {
 export interface ShaderIndentState {
   braceDepth: number;
   inBlockComment: boolean;
+  macroBlockDepth?: number;
 }
+
+const SHADER_BLOCK_CLOSE_RE = /^(?:ENDHLSL|ENDCG|ENDGLSL)\b/;
+const SHADER_MACRO_BLOCK_OPEN_RE =
+  /^(?:CBUFFER_START(?:_WITH_SRP)?|UNITY_INSTANCING_BUFFER_START|UNITY_DOTS_INSTANCING_START)\b/;
+const SHADER_MACRO_BLOCK_CLOSE_RE =
+  /^(?:CBUFFER_END|UNITY_INSTANCING_BUFFER_END|UNITY_DOTS_INSTANCING_END)\b/;
 
 interface LexicalLineScan {
   codeOnly: string;
@@ -93,31 +100,57 @@ function advanceIndentStateForLine(
   indentUnit: string,
 ): { formattedLine: string; nextState: ShaderIndentState } {
   const scan = scanLineLexically(trimmedLine, state.inBlockComment);
+  const macroDepth = state.macroBlockDepth ?? 0;
 
   if (state.inBlockComment) {
     if (scan.codeOnly.trim().length === 0 || scan.codeOnly.trimStart().startsWith('#')) {
       return {
-        formattedLine: `${indentUnit.repeat(state.braceDepth)}${trimmedLine}`,
-        nextState: { braceDepth: state.braceDepth, inBlockComment: scan.inBlockComment },
+        formattedLine: `${indentUnit.repeat(state.braceDepth + macroDepth)}${trimmedLine}`,
+        nextState: {
+          braceDepth: state.braceDepth,
+          inBlockComment: scan.inBlockComment,
+          macroBlockDepth: macroDepth,
+        },
       };
     }
   } else if (trimmedLine.startsWith('#')) {
     return {
-      formattedLine: `${indentUnit.repeat(state.braceDepth)}${trimmedLine}`,
-      nextState: { braceDepth: state.braceDepth, inBlockComment: scan.inBlockComment },
+      formattedLine: `${indentUnit.repeat(state.braceDepth + macroDepth)}${trimmedLine}`,
+      nextState: {
+        braceDepth: state.braceDepth,
+        inBlockComment: scan.inBlockComment,
+        macroBlockDepth: macroDepth,
+      },
     };
   }
 
+  const codeTrimmed = scan.codeOnly.trim();
+  const isBlockClose = SHADER_BLOCK_CLOSE_RE.test(codeTrimmed);
+  const isMacroOpen = SHADER_MACRO_BLOCK_OPEN_RE.test(codeTrimmed);
+  const isMacroClose = SHADER_MACRO_BLOCK_CLOSE_RE.test(codeTrimmed);
+
+  const effectiveMacroDepth = isBlockClose
+    ? 0
+    : isMacroClose
+      ? Math.max(0, macroDepth - 1)
+      : macroDepth;
+
   const leadingClosers = countLeadingClosers(scan.codeOnly);
-  const effectiveDepth = Math.max(0, state.braceDepth - leadingClosers);
+  const effectiveDepth = Math.max(0, state.braceDepth + effectiveMacroDepth - leadingClosers);
   const { openCount, closeCount } = countBraces(scan.codeOnly);
   const nextBraceDepth = Math.max(0, state.braceDepth + openCount - closeCount);
+  const nextMacroDepth = isBlockClose
+    ? 0
+    : isMacroOpen
+      ? effectiveMacroDepth + 1
+      : effectiveMacroDepth;
 
   return {
     formattedLine: `${indentUnit.repeat(effectiveDepth)}${trimmedLine}`,
     nextState: {
       braceDepth: nextBraceDepth,
       inBlockComment: scan.inBlockComment,
+      macroBlockDepth: nextMacroDepth,
     },
   };
 }
@@ -126,7 +159,7 @@ export function computeIndentStateBeforeLine(
   lines: readonly string[],
   targetLine: number,
 ): ShaderIndentState {
-  let state: ShaderIndentState = { braceDepth: 0, inBlockComment: false };
+  let state: ShaderIndentState = { braceDepth: 0, inBlockComment: false, macroBlockDepth: 0 };
   const limit = Math.min(targetLine, lines.length);
   for (let i = 0; i < limit; i++) {
     const trimmed = lines[i].trim();
@@ -143,7 +176,7 @@ export function formatShaderText(text: string, options: ShaderFormatOptions): st
   const rawLines = text.split(/\r?\n/);
   const outLines: string[] = [];
 
-  let state: ShaderIndentState = { braceDepth: 0, inBlockComment: false };
+  let state: ShaderIndentState = { braceDepth: 0, inBlockComment: false, macroBlockDepth: 0 };
   let prevBlank = false;
 
   for (let i = 0; i < rawLines.length; i++) {
@@ -210,7 +243,7 @@ export class ShaderFormattingProvider
     const trimmed = currentLine.trim();
 
     if (ch === '\n' && trimmed.length === 0) {
-      const nextIndent = indentUnit.repeat(state.braceDepth);
+      const nextIndent = indentUnit.repeat(state.braceDepth + (state.macroBlockDepth ?? 0));
       if (currentLine === nextIndent) return [];
       return [
         vscode.TextEdit.replace(

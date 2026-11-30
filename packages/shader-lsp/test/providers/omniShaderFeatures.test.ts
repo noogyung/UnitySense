@@ -211,4 +211,75 @@ describe('Omni Shader Features in shader-lsp', () => {
     expect(varyValue).not.toContain('Step8Attributes');
     expect(varyValue).toContain(`Step8SurfaceDemo.shader:${varyTexLine + 1}`);
   });
+
+  it('attaches full-identifier textEdit for mid-word completion in standalone shader-lsp', () => {
+    const ctx = createTempContext();
+    const graph = new IncludeDependencyGraph(ctx);
+    const completion = new ShaderCompletionProvider(graph);
+    const shaderPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'MidWordLsp.shader');
+    const uri = pathToFileURL(shaderPath).toString();
+    const line = '    float t = Smoothstep(0.0, 1.0, 0.5);';
+    const src = `Shader "Custom/MidWordLsp"\n{\nSubShader { Pass { HLSLPROGRAM\n${line}\nENDHLSL } }\n}\n`;
+    const cursorAfterSmooth = line.indexOf('Smooth') + 'Smooth'.length;
+    const items = completion.provideCompletionItems(uri, { line: 3, character: cursorAfterSmooth }, src);
+    const smoothItem = items.find((i) => i.label === 'smoothstep');
+    expect(smoothItem).toBeDefined();
+    expect(smoothItem?.textEdit).toBeDefined();
+    if (smoothItem?.textEdit && 'range' in smoothItem.textEdit) {
+      expect(smoothItem.textEdit.range.start.character).toBe(line.indexOf('Smoothstep'));
+      expect(smoothItem.textEdit.range.end.character).toBe(
+        line.indexOf('Smoothstep') + 'Smoothstep'.length,
+      );
+      expect(smoothItem.textEdit.newText).toBe('smoothstep');
+    }
+  });
+
+  it('attaches automatic #include additionalTextEdits for URP/CoreRP helpers & macros when header is missing', () => {
+    const ctx = createTempContext();
+    const graph = new IncludeDependencyGraph(ctx);
+    const completion = new ShaderCompletionProvider(graph);
+    const shaderPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'AutoInclude.shader');
+    const uri = pathToFileURL(shaderPath).toString();
+    const src = [
+      'Shader "Custom/AutoInclude"',
+      '{',
+      '    SubShader { Pass {',
+      '        HLSLPROGRAM',
+      '        #pragma vertex vert',
+      '        #pragma fragment frag',
+      '        #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"',
+      '        half4 frag() : SV_Target {',
+      '            GetMainL',
+      '            TEXTURE2D',
+      '            smoothstep',
+      '            return 0;',
+      '        }',
+      '        ENDHLSL',
+      '    } }',
+      '}',
+    ].join('\n');
+
+    // 1. GetMainLight requires Lighting.hlsl (not yet included) -> auto-adds #include after Core.hlsl with matching indent
+    const lightItems = completion.provideCompletionItems(uri, { line: 8, character: 20 }, src);
+    const getMainLight = lightItems.find((i) => i.label === 'GetMainLight');
+    expect(getMainLight).toBeDefined();
+    expect(getMainLight?.detail).toContain('자동 #include: Lighting.hlsl');
+    expect(getMainLight?.additionalTextEdits?.length).toBe(1);
+    expect(getMainLight?.additionalTextEdits?.[0].range.start.line).toBe(7);
+    expect(getMainLight?.additionalTextEdits?.[0].newText).toBe(
+      '        #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"\n',
+    );
+
+    // 2. TEXTURE2D needs Core.hlsl which is ALREADY included -> no duplicate additionalTextEdits
+    const texItems = completion.provideCompletionItems(uri, { line: 9, character: 21 }, src);
+    const tex2d = texItems.find((i) => i.label === 'TEXTURE2D');
+    expect(tex2d).toBeDefined();
+    expect(tex2d?.additionalTextEdits).toBeUndefined();
+
+    // 3. smoothstep is a built-in HLSL intrinsic -> no #include needed
+    const smoothItems = completion.provideCompletionItems(uri, { line: 10, character: 22 }, src);
+    const smooth = smoothItems.find((i) => i.label === 'smoothstep');
+    expect(smooth).toBeDefined();
+    expect(smooth?.additionalTextEdits).toBeUndefined();
+  });
 });

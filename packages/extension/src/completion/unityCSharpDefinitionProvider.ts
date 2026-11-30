@@ -5,6 +5,12 @@ import { normalizePathKey } from '../../../shader-lsp/src/vfs/virtualPathResolve
 import type { ProjectSettingsCache } from '../contracts/index.ts';
 import { isUnityEditorRunning, openAssetInUnityEditor } from '../editor/unityEditorIntegration.ts';
 import {
+  collectCSharpProjectDefines,
+  evaluateCSharpInactiveRanges,
+  isLineInInactiveCSharpBranch,
+} from '../editor/csharpPreprocessorDecorator.ts';
+import { maskCSharpCommentsAndStrings } from './unityEventGenerator.ts';
+import {
   extractDeclaredAnimatorVars,
   type UiToolkitElementRef,
 } from './unityStringCompletionProvider.ts';
@@ -180,10 +186,52 @@ function findMethodLocationInSource(
   return null;
 }
 
+const CSHARP_KEYWORDS = new Set([
+  'if', 'else', 'elif', 'endif', 'define', 'undef', 'region', 'endregion', 'pragma',
+  'return', 'var', 'new', 'void', 'public', 'private', 'protected', 'internal', 'static',
+  'readonly', 'const', 'class', 'struct', 'interface', 'enum', 'record', 'using', 'namespace',
+  'true', 'false', 'null', 'this', 'base', 'for', 'foreach', 'while', 'do', 'switch', 'case',
+  'default', 'break', 'continue', 'try', 'catch', 'finally', 'throw', 'async', 'await',
+  'bool', 'byte', 'sbyte', 'char', 'decimal', 'double', 'float', 'int', 'uint', 'long',
+  'ulong', 'short', 'ushort', 'object', 'string', 'in', 'out', 'ref', 'params', 'is', 'as',
+  'typeof', 'sizeof', 'nameof', 'override', 'virtual', 'abstract', 'sealed', 'partial',
+]);
+
+function getWordSpanAt(
+  lineText: string,
+  character: number,
+): { word: string; start: number; end: number } | null {
+  const isWordChar = (ch: string | undefined): boolean =>
+    Boolean(ch && /[A-Za-z0-9_]/.test(ch));
+  let idx = character;
+  if (!isWordChar(lineText[idx]) && idx > 0 && isWordChar(lineText[idx - 1])) {
+    idx--;
+  }
+  if (!isWordChar(lineText[idx])) return null;
+  let start = idx;
+  while (start > 0 && isWordChar(lineText[start - 1])) start--;
+  let end = idx + 1;
+  while (end < lineText.length && isWordChar(lineText[end])) end++;
+  return { word: lineText.slice(start, end), start, end };
+}
+
+function extractReceiverBeforeWord(lineText: string, wordStart: number): string | undefined {
+  let i = wordStart - 1;
+  while (i >= 0 && /\s/.test(lineText[i])) i--;
+  if (i < 0 || lineText[i] !== '.') return undefined;
+  i--;
+  while (i >= 0 && /\s/.test(lineText[i])) i--;
+  const end = i + 1;
+  while (i >= 0 && /[A-Za-z0-9_]/.test(lineText[i])) i--;
+  const ident = lineText.slice(i + 1, end);
+  return ident || undefined;
+}
+
 export class UnityCSharpDefinitionProvider
   implements vscode.DefinitionProvider, vscode.Disposable
 {
   private readonly options: UnityCSharpDefinitionOptions;
+  private readonly resolvingInactiveUris = new Set<string>();
   private disposed = false;
 
   constructor(options: UnityCSharpDefinitionOptions) {
@@ -213,9 +261,349 @@ export class UnityCSharpDefinitionProvider
   public provideDefinition(
     document: vscode.TextDocument,
     position: vscode.Position,
-  ): vscode.Location | undefined {
+  ): vscode.ProviderResult<vscode.Location> {
     const nav = this.resolveUnityStringNavigationInternal(document, position, false);
-    return nav?.kind === 'location' ? nav.location : undefined;
+    if (nav?.kind === 'location') {
+      return nav.location;
+    }
+
+    const lineText = document.lineAt(position.line).text;
+    if (/^\s*#\s*(?:if|elif|undef)\b/.test(lineText)) {
+      return this.findPreprocessorDefineLocation(document, position);
+    }
+
+    const text = document.getText();
+    const projectDefines = collectCSharpProjectDefines(this.options.projectRoot, document.fileName);
+    if (!isLineInInactiveCSharpBranch(text, position.line, projectDefines)) {
+      return undefined;
+    }
+
+    const uriKey = document.uri.toString();
+    if (this.resolvingInactiveUris.has(uriKey)) {
+      return undefined;
+    }
+
+    const wordSpan = getWordSpanAt(lineText, position.character);
+    if (!wordSpan || CSHARP_KEYWORDS.has(wordSpan.word)) {
+      return undefined;
+    }
+
+    const receiver = extractReceiverBeforeWord(lineText, wordSpan.start);
+    const sameFileLoc = this.findSameFileDeclarationLocation(document, text, wordSpan.word, receiver);
+    if (sameFileLoc) {
+      return sameFileLoc;
+    }
+
+    return this.resolveInactiveViaActiveOrWorkspace(document, wordSpan.word, receiver);
+  }
+
+  private findPreprocessorDefineLocation(
+    document: vscode.TextDocument,
+    position: vscode.Position,
+  ): vscode.Location | undefined {
+    const lineText = document.lineAt(position.line).text;
+    const wordSpan = getWordSpanAt(lineText, position.character);
+    if (!wordSpan || CSHARP_KEYWORDS.has(wordSpan.word)) {
+      return undefined;
+    }
+    const word = wordSpan.word;
+    const escaped = escapeRegex(word);
+    const defRe = new RegExp(`^\\s*#\\s*define\\s+(${escaped})\\b`);
+
+    for (let i = 0; i < document.lineCount; i++) {
+      const l = document.lineAt(i).text;
+      const m = defRe.exec(l);
+      if (m) {
+        const col = l.indexOf(m[1], m.index);
+        return new vscode.Location(
+          document.uri,
+          new vscode.Range(i, col, i, col + word.length),
+        );
+      }
+    }
+
+    const wordRe = new RegExp(`\\b${escaped}\\b`);
+    const candidateFiles: string[] = [
+      path.join(this.options.projectRoot, 'ProjectSettings', 'ProjectSettings.asset'),
+      path.join(this.options.projectRoot, 'Assets', 'csc.rsp'),
+      path.join(this.options.projectRoot, 'Assets', 'mcs.rsp'),
+      ...walkFilesFiltered(path.join(this.options.projectRoot, 'Assets'), (_, name) =>
+        name.toLowerCase().endsWith('.asmdef'),
+      ),
+    ];
+
+    for (const filePath of candidateFiles) {
+      if (!fs.existsSync(filePath)) continue;
+      let content: string;
+      try {
+        content = fs.readFileSync(filePath, 'utf8');
+      } catch {
+        continue;
+      }
+      const lines = content.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const m = wordRe.exec(lines[i]);
+        if (m) {
+          return new vscode.Location(
+            vscode.Uri.file(filePath),
+            new vscode.Range(i, m.index, i, m.index + word.length),
+          );
+        }
+      }
+    }
+
+    return undefined;
+  }
+
+  private findSameFileDeclarationLocation(
+    document: vscode.TextDocument,
+    text: string,
+    word: string,
+    receiver?: string,
+  ): vscode.Location | undefined {
+    const maskedLines = maskCSharpCommentsAndStrings(text).split(/\r?\n/);
+    const escaped = escapeRegex(word);
+
+    if (receiver && receiver !== 'this') {
+      const classMatch = new RegExp(
+        `\\b(?:class|struct|interface|enum|record)\\s+${escapeRegex(receiver)}\\b`,
+      ).exec(maskedLines.join('\n'));
+      if (!classMatch) return undefined;
+    }
+
+    const patterns = [
+      new RegExp(`\\b(?:class|struct|interface|enum|record)\\s+(${escaped})\\b`),
+      new RegExp(`\\b(?:void|bool|byte|sbyte|char|decimal|double|float|int|uint|long|ulong|short|ushort|object|string|var|[A-Za-z_][A-Za-z0-9_<>,.\\[\\]?]*)\\s+(${escaped})\\s*(?:\\(|=|;|\\{|$)`),
+      new RegExp(`\\b(?:event)\\s+[A-Za-z_][A-Za-z0-9_<>,.\\[\\]?]*\\s+(${escaped})\\b`),
+    ];
+
+    for (let i = 0; i < maskedLines.length; i++) {
+      const line = maskedLines[i];
+      if (!line || /^\s*#/.test(line)) continue;
+      for (const re of patterns) {
+        const m = re.exec(line);
+        if (m && m[1]) {
+          const col = line.indexOf(m[1], m.index);
+          if (col >= 0) {
+            return new vscode.Location(
+              document.uri,
+              new vscode.Range(i, col, i, col + word.length),
+            );
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+
+  private findActiveBranchOccurrence(
+    word: string,
+    receiver: string | undefined,
+    currentDoc: vscode.TextDocument,
+  ): { uri: vscode.Uri; position: vscode.Position } | undefined {
+    const docs: vscode.TextDocument[] = [currentDoc];
+    for (const d of vscode.workspace.textDocuments ?? []) {
+      if (d.uri.toString() !== currentDoc.uri.toString() && (d.languageId === 'csharp' || /\.cs$/i.test(d.fileName))) {
+        docs.push(d);
+      }
+    }
+
+    const escaped = escapeRegex(word);
+    const pattern = receiver
+      ? new RegExp(`\\b${escapeRegex(receiver)}\\s*\\.\\s*(${escaped})\\b`)
+      : new RegExp(`(?<!\\.)\\b(${escaped})\\b`);
+
+    for (const doc of docs) {
+      const rawText = doc.getText();
+      const projectDefines = collectCSharpProjectDefines(this.options.projectRoot, doc.fileName);
+      const inactiveRanges = evaluateCSharpInactiveRanges(rawText, projectDefines);
+      const maskedLines = maskCSharpCommentsAndStrings(rawText).split(/\r?\n/);
+
+      for (let i = 0; i < maskedLines.length; i++) {
+        if (inactiveRanges.some((r) => i >= r.startLine && i <= r.endLine)) continue;
+        const line = maskedLines[i];
+        if (/^\s*#/.test(line)) continue;
+        const m = pattern.exec(line);
+        if (m && m[1]) {
+          const col = line.indexOf(m[1], m.index);
+          if (col >= 0) {
+            return { uri: doc.uri, position: new vscode.Position(i, col) };
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+
+  private async findWorkspaceActiveBranchOccurrence(
+    word: string,
+    receiver: string | undefined,
+    currentDoc: vscode.TextDocument,
+  ): Promise<{ uri: vscode.Uri; position: vscode.Position } | undefined> {
+    if (typeof vscode.workspace.openTextDocument !== 'function') {
+      return undefined;
+    }
+    const currentNorm = normalizePathKey(currentDoc.uri.fsPath);
+    const openSet = new Set(
+      (vscode.workspace.textDocuments ?? []).map((d) => normalizePathKey(d.uri.fsPath)),
+    );
+    const escaped = escapeRegex(word);
+    const pattern = receiver
+      ? new RegExp(`\\b${escapeRegex(receiver)}\\s*\\.\\s*(${escaped})\\b`)
+      : new RegExp(`(?<!\\.)\\b(${escaped})\\b`);
+
+    const assetCsFiles = walkFilesFiltered(path.join(this.options.projectRoot, 'Assets'), (_, n) =>
+      n.toLowerCase().endsWith('.cs'),
+    );
+
+    for (const csFile of assetCsFiles) {
+      const norm = normalizePathKey(csFile);
+      if (norm === currentNorm || openSet.has(norm)) continue;
+      let rawText: string;
+      try {
+        rawText = fs.readFileSync(csFile, 'utf8');
+      } catch {
+        continue;
+      }
+      if (!rawText.includes(word)) continue;
+      const projectDefines = collectCSharpProjectDefines(this.options.projectRoot, csFile);
+      const inactiveRanges = evaluateCSharpInactiveRanges(rawText, projectDefines);
+      const maskedLines = maskCSharpCommentsAndStrings(rawText).split(/\r?\n/);
+
+      for (let i = 0; i < maskedLines.length; i++) {
+        if (inactiveRanges.some((r) => i >= r.startLine && i <= r.endLine)) continue;
+        const line = maskedLines[i];
+        if (/^\s*#/.test(line)) continue;
+        const m = pattern.exec(line);
+        if (m && m[1]) {
+          const col = line.indexOf(m[1], m.index);
+          if (col >= 0) {
+            try {
+              const targetDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(csFile));
+              return { uri: targetDoc.uri, position: new vscode.Position(i, col) };
+            } catch {
+              break;
+            }
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+
+  private findWorkspaceCSharpDeclarationLocation(
+    word: string,
+    receiver?: string,
+  ): vscode.Location | undefined {
+    const targetType = receiver ?? word;
+    const typeRe = new RegExp(
+      `\\b(?:class|struct|interface|enum|record)\\s+(${escapeRegex(targetType)})\\b`,
+    );
+    const memberRe = receiver
+      ? new RegExp(
+          `\\b(?:void|bool|byte|sbyte|char|decimal|double|float|int|uint|long|ulong|short|ushort|object|string|[A-Za-z_][A-Za-z0-9_<>,.\\[\\]?]*)\\s+(${escapeRegex(word)})\\s*(?:\\(|=|;|\\{|$)`,
+        )
+      : undefined;
+
+    const searchInFiles = (csFiles: string[]): vscode.Location | undefined => {
+      for (const csFile of csFiles) {
+        let content: string;
+        try {
+          content = fs.readFileSync(csFile, 'utf8');
+        } catch {
+          continue;
+        }
+        const maskedLines = maskCSharpCommentsAndStrings(content).split(/\r?\n/);
+        for (let i = 0; i < maskedLines.length; i++) {
+          const tm = typeRe.exec(maskedLines[i]);
+          if (!tm || !tm[1]) continue;
+          if (!memberRe) {
+            const col = maskedLines[i].indexOf(tm[1], tm.index);
+            return new vscode.Location(
+              vscode.Uri.file(csFile),
+              new vscode.Range(i, col, i, col + tm[1].length),
+            );
+          }
+          for (let j = i + 1; j < maskedLines.length; j++) {
+            const mm = memberRe.exec(maskedLines[j]);
+            if (mm && mm[1]) {
+              const col = maskedLines[j].indexOf(mm[1], mm.index);
+              return new vscode.Location(
+                vscode.Uri.file(csFile),
+                new vscode.Range(j, col, j, col + mm[1].length),
+              );
+            }
+          }
+        }
+      }
+      return undefined;
+    };
+
+    const targetFileBaseLower = `${targetType.toLowerCase()}.cs`;
+    const prioritizeByFileName = (files: string[]): string[] =>
+      files.sort((a, b) => {
+        const aExact = path.basename(a).toLowerCase() === targetFileBaseLower ? 0 : 1;
+        const bExact = path.basename(b).toLowerCase() === targetFileBaseLower ? 0 : 1;
+        if (aExact !== bExact) return aExact - bExact;
+        return a.length - b.length;
+      });
+
+    const primaryFiles = prioritizeByFileName([
+      ...walkFilesFiltered(path.join(this.options.projectRoot, 'Assets'), (_, n) =>
+        n.toLowerCase().endsWith('.cs'),
+      ),
+      ...walkFilesFiltered(path.join(this.options.projectRoot, 'Packages'), (_, n) =>
+        n.toLowerCase().endsWith('.cs'),
+      ),
+    ]);
+    const primaryMatch = searchInFiles(primaryFiles);
+    if (primaryMatch) return primaryMatch;
+
+    if (receiver || /^[A-Z]/.test(word)) {
+      const packageCacheFiles = prioritizeByFileName(
+        walkFilesFiltered(
+          path.join(this.options.projectRoot, 'Library', 'PackageCache'),
+          (_, n) => n.toLowerCase().endsWith('.cs'),
+        ),
+      );
+      return searchInFiles(packageCacheFiles);
+    }
+
+    return undefined;
+  }
+
+  private async resolveInactiveViaActiveOrWorkspace(
+    document: vscode.TextDocument,
+    word: string,
+    receiver?: string,
+  ): Promise<vscode.Location | undefined> {
+    const occurrence =
+      this.findActiveBranchOccurrence(word, receiver, document) ??
+      (await this.findWorkspaceActiveBranchOccurrence(word, receiver, document));
+    if (occurrence) {
+      const targetKey = occurrence.uri.toString();
+      this.resolvingInactiveUris.add(targetKey);
+      try {
+        const results = await vscode.commands.executeCommand<
+          Array<vscode.Location | vscode.LocationLink>
+        >('vscode.executeDefinitionProvider', occurrence.uri, occurrence.position);
+        const first = Array.isArray(results) ? results[0] : undefined;
+        if (first) {
+          if ('targetUri' in first) {
+            return new vscode.Location(
+              first.targetUri,
+              first.targetSelectionRange ?? first.targetRange,
+            );
+          }
+          return first;
+        }
+      } catch {
+        // fallback to workspace scan below
+      } finally {
+        this.resolvingInactiveUris.delete(targetKey);
+      }
+    }
+    return this.findWorkspaceCSharpDeclarationLocation(word, receiver);
   }
 
   private collectAssetAndPackageFiles(extLower: string): string[] {
@@ -626,7 +1014,7 @@ export function registerCSharpGoToDefinitionCommand(
         return;
       }
       const fallbackLoc =
-        provider.provideDefinition(editor.document, position) ??
+        (await provider.provideDefinition(editor.document, position)) ??
         new vscode.Location(vscode.Uri.file(nav.targetPath), new vscode.Position(0, 0));
       const fallbackDoc = await vscode.workspace.openTextDocument(fallbackLoc.uri);
       await vscode.window.showTextDocument(fallbackDoc, {

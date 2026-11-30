@@ -157,16 +157,53 @@ export class ShaderDefinitionProvider {
 
     // Case D: General symbol lookup (Pass-scoped + HLSL CBUFFER/variable prioritized over ShaderLab Properties)
     const symbols = this.graph.findSymbolsVisibleFrom(filePath, word, position.line);
-    if (symbols.length === 0) return [];
+    if (symbols.length > 0) {
+      return symbols.map((sym) => ({
+        uri: sym.uri,
+        range: {
+          start: { line: sym.line, character: sym.column },
+          end: { line: sym.line, character: sym.column + sym.name.length },
+        },
+      }));
+    }
 
-    // Sort definitions nicely: functions/structs/macros/properties first
-    return symbols.map((sym) => ({
-      uri: sym.uri,
-      range: {
-        start: { line: sym.line, character: sym.column },
-        end: { line: sym.line, character: sym.column + sym.name.length },
-      },
-    }));
+    // Case E: #ifdef / #ifndef / #if / #elif keyword -> #pragma multi_compile / shader_feature declaration
+    if (/^\s*#\s*(?:ifdef|ifndef|if|elif)\b/.test(lineText)) {
+      const pragmaHits = this.findPragmaKeywordLocations(filePath, word);
+      if (pragmaHits.length > 0) {
+        return pragmaHits;
+      }
+    }
+
+    return [];
+  }
+
+  private findPragmaKeywordLocations(filePath: string, keyword: string): Location[] {
+    const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pragmaLineRe = /^\s*#\s*pragma\s+(?:multi_compile|shader_feature)[A-Za-z0-9_]*\b/;
+    const wordRe = new RegExp(`\\b(${escaped})\\b`);
+    const reachable = this.graph.collectReachableFiles(filePath).files;
+    const locations: Location[] = [];
+
+    for (const file of reachable) {
+      const fileLines = file.virtualHlsl.split(/\r?\n/);
+      for (let i = 0; i < fileLines.length; i++) {
+        const rawLine = fileLines[i];
+        const codePart = rawLine.replace(/\/\/.*$/, '');
+        if (!pragmaLineRe.test(codePart)) continue;
+        const m = wordRe.exec(codePart);
+        if (m && m[1]) {
+          locations.push({
+            uri: file.uri,
+            range: {
+              start: { line: i, character: m.index },
+              end: { line: i, character: m.index + keyword.length },
+            },
+          });
+        }
+      }
+    }
+    return locations;
   }
 
   public getWordSpanAt(

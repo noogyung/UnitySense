@@ -224,7 +224,9 @@ export class UnityUssCompletionProvider implements vscode.CompletionItemProvider
   ): vscode.CompletionItem[] | undefined {
     const fileName = doc.fileName || doc.uri.fsPath || '';
     if (doc.languageId !== 'uss' && !fileName.toLowerCase().endsWith('.uss')) return undefined;
-    const lineBefore = doc.lineAt(position.line).text.slice(0, position.character);
+    const lineText = doc.lineAt(position.line).text;
+    const lineBefore = lineText.slice(0, position.character);
+    const lineAfter = lineText.slice(position.character);
 
     const textBefore = doc.getText(new vscode.Range(new vscode.Position(0, 0), position));
     if (isInsideUnclosedBlockComment(textBefore)) return undefined;
@@ -243,21 +245,47 @@ export class UnityUssCompletionProvider implements vscode.CompletionItemProvider
     }
 
     // 1. Pseudo-states after `:` at selector level (outside declaration `{}`)
-    if (braceDepth === 0 && /:([A-Za-z-]*)$/.test(lineBefore) && !lineBefore.includes(';')) {
+    const pseudoMatch = /:([A-Za-z-]*)$/.exec(lineBefore);
+    if (braceDepth === 0 && pseudoMatch && !lineBefore.includes(';')) {
+      const trailingLen = /^[A-Za-z-]*/.exec(lineAfter)?.[0].length ?? 0;
+      const pseudoRange = new vscode.Range(
+        new vscode.Position(position.line, position.character - pseudoMatch[1].length),
+        new vscode.Position(position.line, position.character + trailingLen),
+      );
       return UNITY_USS_PSEUDO_STATES.map((state) => {
         const item = new vscode.CompletionItem(state, vscode.CompletionItemKind.EnumMember);
         item.detail = '[UnitySense] UI Toolkit USS 의사 상태 (Pseudo-state)';
         item.documentation = `[UnitySense] ':${state}' 상태 선택자입니다.`;
+        item.range = pseudoRange;
         return item;
       });
     }
 
     // 2. Class `.` or `#` ID selectors from UXML at selector level
-    if (braceDepth === 0 && /(?:^|[\s>,])([.#])([A-Za-z0-9_-]*)$/.test(lineBefore)) {
-      const isId = /(?:^|[\s>,])#([A-Za-z0-9_-]*)$/.test(lineBefore);
+    const selectorMatch = /(?:^|[\s>,])([.#])([A-Za-z0-9_-]*)$/.exec(lineBefore);
+    if (braceDepth === 0 && selectorMatch) {
+      const isId = selectorMatch[1] === '#';
+      const trailingLen = /^[A-Za-z0-9_-]*/.exec(lineAfter)?.[0].length ?? 0;
+      const selectorRange = new vscode.Range(
+        new vscode.Position(position.line, position.character - selectorMatch[2].length),
+        new vscode.Position(position.line, position.character + trailingLen),
+      );
+      const docDir = path.dirname(fileName).toLowerCase();
+      const sortedElements = [...this.getElements()].sort((a, b) => {
+        const rank = (el: UiToolkitElementRef): number => {
+          const sameDir = path.dirname(el.assetPath).toLowerCase() === docDir;
+          const isUxml = el.assetPath.toLowerCase().endsWith('.uxml');
+          if (sameDir && isUxml) return 0;
+          if (sameDir) return 1;
+          if (isUxml) return 2;
+          return 3;
+        };
+        return rank(a) - rank(b);
+      });
       const items: vscode.CompletionItem[] = [];
       const seen = new Set<string>();
-      for (const el of this.getElements()) {
+      for (const el of sortedElements) {
+        if (/[\\/](?:Library[\\/])?PackageCache[\\/]/i.test(el.assetPath)) continue;
         const val = isId ? el.name : el.className;
         if (!val || seen.has(val)) continue;
         seen.add(val);
@@ -265,7 +293,13 @@ export class UnityUssCompletionProvider implements vscode.CompletionItemProvider
           val,
           isId ? vscode.CompletionItemKind.Field : vscode.CompletionItemKind.Class,
         );
+        const sameDir = path.dirname(el.assetPath).toLowerCase() === docDir;
+        const isUxml = el.assetPath.toLowerCase().endsWith('.uxml');
+        const priorityPrefix = sameDir && isUxml ? '0' : sameDir ? '1' : isUxml ? '2' : '3';
         item.detail = `[UnitySense] ${path.basename(el.assetPath)}에서 추출됨`;
+        item.filterText = val;
+        item.sortText = `${priorityPrefix}_${val.toLowerCase()}`;
+        item.range = selectorRange;
         items.push(item);
       }
       return items;
@@ -283,12 +317,15 @@ export class UnityUssCompletionProvider implements vscode.CompletionItemProvider
     }
 
     const prefixMatch = /([A-Za-z-][A-Za-z0-9-]*)$/.exec(lineBefore);
-    const replaceRange = prefixMatch
-      ? new vscode.Range(
-          new vscode.Position(position.line, position.character - prefixMatch[1].length),
-          position,
-        )
-      : undefined;
+    const trailingPropLen = /^[A-Za-z0-9-]*/.exec(lineAfter)?.[0].length ?? 0;
+    const hasTrailingColon = lineAfter.slice(trailingPropLen).trimStart().startsWith(':');
+    const replaceRange =
+      prefixMatch || trailingPropLen > 0
+        ? new vscode.Range(
+            new vscode.Position(position.line, position.character - (prefixMatch?.[1].length ?? 0)),
+            new vscode.Position(position.line, position.character + trailingPropLen),
+          )
+        : undefined;
 
     return UNITY_USS_PROPERTIES.map((prop) => {
       const item = new vscode.CompletionItem(prop.name, vscode.CompletionItemKind.Property);
@@ -296,7 +333,7 @@ export class UnityUssCompletionProvider implements vscode.CompletionItemProvider
         ? '[UnitySense] Unity USS 전용 스타일 속성'
         : '[UnitySense] Unity UI Toolkit USS 스타일 속성';
       item.documentation = `[UnitySense] ${prop.description}`;
-      item.insertText = new vscode.SnippetString(`${prop.name}: $1;`);
+      item.insertText = hasTrailingColon ? prop.name : new vscode.SnippetString(`${prop.name}: $1;`);
       if (replaceRange) {
         item.range = replaceRange;
       }

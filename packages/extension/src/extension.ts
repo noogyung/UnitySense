@@ -30,6 +30,7 @@ import {
 } from './completion/unityStringCompletionProvider.ts';
 import { registerUnityEditorCommands } from './editor/unityEditorIntegration.ts';
 import { CodeAutoIndentManager, registerAutoIndentCommand } from './editor/codeAutoIndent.ts';
+import { CSharpInactiveBranchDecorator } from './editor/csharpPreprocessorDecorator.ts';
 import {
   collectUiToolkitElements,
   UnityUssCompletionProvider,
@@ -44,7 +45,8 @@ import type {
 import { UnityProjectContextManager } from './core/unityProjectContext.ts';
 import { MetaFileSyncManager } from './meta/metaFileSyncManager.ts';
 import {
-  collectComputeAndShaderLabDiagnostics,
+  collectUnifiedShaderDiagnostics,
+  computeShaderCompletionReplaceRange,
   SHADER_SEMANTIC_TOKEN_MODIFIERS,
   SHADER_SEMANTIC_TOKEN_TYPES,
   ShaderDocumentColorProvider,
@@ -210,6 +212,9 @@ export async function activate(
     await riderHighlightingManager.initialize();
     const gitBlameProvider = new RiderGitBlameProvider(undefined, context);
     const autoIndentManager = new CodeAutoIndentManager();
+    const csharpInactiveDecorator = new CSharpInactiveBranchDecorator(
+      vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '',
+    );
     fallbackDisposables.push(
       riderHighlightingManager,
       registerToggleRiderHighlightingCommand(riderHighlightingManager),
@@ -217,6 +222,7 @@ export async function activate(
       ...registerGitBlameCommands(gitBlameProvider),
       autoIndentManager,
       registerAutoIndentCommand(autoIndentManager),
+      csharpInactiveDecorator,
     );
     context.subscriptions.push(...fallbackDisposables);
     return undefined;
@@ -258,18 +264,31 @@ export async function activate(
   const shaderDiagnosticCollection = vscode.languages.createDiagnosticCollection('unitysense-shader');
   const csharpDiagnosticCollection = vscode.languages.createDiagnosticCollection('unitysense-csharp');
 
+  const updatingCSharpUris = new Set<string>();
+
   const updateCSharpDiagnostics = async (doc: vscode.TextDocument) => {
     if (doc.languageId !== 'csharp') return;
     const enabled = vscode.workspace
       .getConfiguration('unitySense')
       .get<boolean>('analyzers.enabled', true);
+    const uriStr = doc.uri.toString();
     if (!enabled) {
       csharpDiagnosticCollection.delete(doc.uri);
       return;
     }
     try {
-      const diags = await collectUnityCSharpDiagnostics(doc, settingsWatcher.getCache());
-      csharpDiagnosticCollection.set(doc.uri, diags);
+      const diags = await collectUnityCSharpDiagnostics(
+        doc,
+        settingsWatcher.getCache(),
+        undefined,
+        unityContext.projectRoot,
+      );
+      updatingCSharpUris.add(uriStr);
+      try {
+        csharpDiagnosticCollection.set(doc.uri, diags);
+      } finally {
+        updatingCSharpUris.delete(uriStr);
+      }
     } catch {
       // Ignore transient document/LSP errors
     }
@@ -285,49 +304,6 @@ export async function activate(
     },
   });
 
-  const BUILTIN_UNITY_CGINC_NAMES = new Set([
-    'unitycg.cginc',
-    'autolight.cginc',
-    'lighting.cginc',
-    'hlslsupport.cginc',
-    'unitypbslighting.cginc',
-    'unityshadervariables.cginc',
-    'unityshaderutilities.cginc',
-    'unityinstancing.cginc',
-    'unityglobalillumination.cginc',
-    'unityshadowlibrary.cginc',
-    'unitystandardcore.cginc',
-    'unitystandardcoreforward.cginc',
-    'unitystandardcoreforwardsimple.cginc',
-    'unitystandardinput.cginc',
-    'unitystandardbrdf.cginc',
-    'unitystandardutils.cginc',
-    'unitystandardconfig.cginc',
-    'unitystandardmeta.cginc',
-    'unitystandardshadow.cginc',
-    'unityimageeffects.cginc',
-    'unitymetapass.cginc',
-    'unityui.cginc',
-    'unitysprites.cginc',
-    'unitydeferredlibrary.cginc',
-    'unitygbuffer.cginc',
-    'unitylightingcommon.cginc',
-    'unitybuiltin3xtreelibrary.cginc',
-    'unitybuiltin2xtreelibrary.cginc',
-    'unitycustomrendertexture.cginc',
-    'terrainengine.cginc',
-    'terrainsplatmapcommon.cginc',
-    'speedtreecommon.cginc',
-    'speedtree8common.cginc',
-    'speedtreewind.cginc',
-    'tessellation.cginc',
-  ]);
-
-  const isBuiltInUnityCginc = (includePath: string): boolean => {
-    const trimmed = includePath.trim().replace(/\\/g, '/').toLowerCase();
-    return !trimmed.includes('/') && BUILTIN_UNITY_CGINC_NAMES.has(trimmed);
-  };
-
   const updateShaderDiagnostics = (doc: vscode.TextDocument) => {
     if (!isShaderDocument(doc)) return;
     const diagsEnabled = vscode.workspace
@@ -337,45 +313,8 @@ export async function activate(
       shaderDiagnosticCollection.delete(doc.uri);
       return;
     }
-    shaderGraph.setOpenDocumentContent(doc.uri.toString(), doc.getText());
-    const walk = shaderGraph.collectReachableFiles(doc.uri.toString());
-    const docKey = normalizePathKey(doc.uri.toString());
-    const hasCgIncludes = Boolean(shaderGraph.getResolver().getContext().cgIncludesPath);
-    const includeDiags = walk.unresolvedIncludes
-      .filter((u) => {
-        if (u.fromUri !== doc.uri.toString() && normalizePathKey(u.fromFile) !== docKey) {
-          return false;
-        }
-        if (!hasCgIncludes && isBuiltInUnityCginc(u.includePath)) {
-          return false;
-        }
-        return true;
-      })
-      .map(
-        (u) =>
-          new vscode.Diagnostic(
-            new vscode.Range(u.line, u.startCol, u.line, u.endCol),
-            `[UnitySense] 해석할 수 없는 유니티 셰이더 include 경로입니다: "${u.includePath}"`,
-            vscode.DiagnosticSeverity.Error,
-          ),
-      );
-    let semanticDiags: vscode.Diagnostic[] = [];
-    try {
-      semanticDiags = collectComputeAndShaderLabDiagnostics(doc, shaderGraph);
-    } catch (err) {
-      outputChannel?.appendLine(
-        `[UnitySense] 셰이더 진단 수집 오류 (${doc.fileName}): ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    let unityLogDiags: vscode.Diagnostic[] = [];
-    try {
-      unityLogDiags = unityShaderLogProvider.getDiagnosticsForDocument(doc);
-    } catch (err) {
-      outputChannel?.appendLine(
-        `[UnitySense] Unity Editor.log 셰이더 진단 오류 (${doc.fileName}): ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    shaderDiagnosticCollection.set(doc.uri, [...includeDiags, ...semanticDiags, ...unityLogDiags]);
+    const unified = collectUnifiedShaderDiagnostics(doc, shaderGraph, unityShaderLogProvider);
+    shaderDiagnosticCollection.set(doc.uri, unified.diagnostics);
   };
 
   let cachedShaderIndex: ShaderSymbolIndex | null = null;
@@ -611,6 +550,78 @@ export async function activate(
       updateShaderDiagnostics(doc);
       void updateCSharpDiagnostics(doc);
     }),
+    ...(typeof (
+      vscode.languages as unknown as {
+        onDidChangeDiagnostics?: (
+          cb: (e: { uris: readonly vscode.Uri[] }) => void,
+        ) => vscode.Disposable;
+      }
+    ).onDidChangeDiagnostics === 'function'
+      ? [
+          (
+            vscode.languages as unknown as {
+              onDidChangeDiagnostics: (
+                cb: (e: { uris: readonly vscode.Uri[] }) => void,
+              ) => vscode.Disposable;
+            }
+          ).onDidChangeDiagnostics((event) => {
+            const getDiags = (
+              vscode.languages as unknown as {
+                getDiagnostics?: (uri: vscode.Uri) => readonly vscode.Diagnostic[];
+              }
+            ).getDiagnostics;
+            if (typeof getDiags !== 'function') return;
+
+            for (const uri of event.uris) {
+              const uriStr = uri.toString();
+              if (updatingCSharpUris.has(uriStr)) continue;
+              const openDoc = vscode.workspace.textDocuments.find(
+                (d) => d.languageId === 'csharp' && d.uri.toString() === uriStr,
+              );
+              if (!openDoc) continue;
+
+              const roslynPerfLines = new Set<number>();
+              for (const existing of getDiags(uri) ?? []) {
+                if (existing.source === 'UnitySense') continue;
+                const codeStr =
+                  typeof existing.code === 'object' &&
+                  existing.code !== null &&
+                  'value' in existing.code
+                    ? String(existing.code.value)
+                    : String(existing.code ?? '');
+                if (codeStr === 'UB1001' || codeStr === 'UB1002') {
+                  roslynPerfLines.add(existing.range.start.line);
+                }
+              }
+              if (roslynPerfLines.size === 0) continue;
+
+              const colWithGet = csharpDiagnosticCollection as unknown as {
+                get?: (u: vscode.Uri) => readonly vscode.Diagnostic[];
+              };
+              if (typeof colWithGet.get === 'function') {
+                const current = colWithGet.get(uri) ?? [];
+                const filtered = current.filter((d) => {
+                  const c =
+                    typeof d.code === 'object' && d.code !== null && 'value' in d.code
+                      ? String(d.code.value)
+                      : String(d.code ?? '');
+                  return !(c === 'UB1002' && roslynPerfLines.has(d.range.start.line));
+                });
+                if (filtered.length !== current.length) {
+                  updatingCSharpUris.add(uriStr);
+                  try {
+                    csharpDiagnosticCollection.set(uri, filtered);
+                  } finally {
+                    updatingCSharpUris.delete(uriStr);
+                  }
+                }
+              } else {
+                void updateCSharpDiagnostics(openDoc);
+              }
+            }
+          }),
+        ]
+      : []),
     ...(typeof vscode.window.onDidChangeActiveTextEditor === 'function'
       ? [
           vscode.window.onDidChangeActiveTextEditor((editor) => {
@@ -703,6 +714,7 @@ export async function activate(
         cachedShaderIndex = null;
         cachedShaderKeywords = null;
         shaderExplorerProvider.refresh();
+        unityShaderLogProvider.markDocumentSaved(doc);
         updateShaderDiagnostics(doc);
       } else if (doc.fileName.toLowerCase().endsWith('.cs')) {
         invalidateCustomEditorCache(unityContext.projectRoot, doc.fileName);
@@ -711,6 +723,26 @@ export async function activate(
         }
       }
     }),
+    ...(typeof (
+      vscode.window as unknown as {
+        onDidChangeWindowState?: (cb: (state: { focused: boolean }) => void) => vscode.Disposable;
+      }
+    ).onDidChangeWindowState === 'function'
+      ? [
+          (
+            vscode.window as unknown as {
+              onDidChangeWindowState: (
+                cb: (state: { focused: boolean }) => void,
+              ) => vscode.Disposable;
+            }
+          ).onDidChangeWindowState((state) => {
+            if (!state.focused) return;
+            for (const openDoc of vscode.workspace.textDocuments) {
+              updateShaderDiagnostics(openDoc);
+            }
+          }),
+        ]
+      : []),
 
     vscode.languages.registerDefinitionProvider(SHADER_SELECTOR, {
       provideDefinition(doc: vscode.TextDocument, pos: vscode.Position) {
@@ -849,6 +881,15 @@ export async function activate(
             return keywordToggleItems;
           }
 
+          const lineText = doc.lineAt(pos.line).text;
+          const replaceRange = computeShaderCompletionReplaceRange(
+            lineText,
+            pos.line,
+            pos.character,
+          );
+          const hasTrailingCallParen =
+            replaceRange !== undefined && lineText[replaceRange.end.character] === '(';
+
           const items = shaderCompletionProvider.provideCompletionItems(
             doc.uri.toString(),
             { line: pos.line, character: pos.character },
@@ -861,22 +902,46 @@ export async function activate(
                 : undefined;
             const ci = new vscode.CompletionItem(item.label, mappedKind);
             ci.detail = item.detail;
+            if (replaceRange) {
+              ci.range = replaceRange;
+            }
             if (typeof item.documentation === 'string') {
               ci.documentation = item.documentation;
             } else if (item.documentation && typeof item.documentation === 'object' && 'value' in item.documentation) {
               ci.documentation = new vscode.MarkdownString(String(item.documentation.value));
             }
             if (item.insertText) {
-              ci.insertText =
-                item.insertTextFormat === 2
-                  ? new vscode.SnippetString(item.insertText)
-                  : item.insertText;
+              if (
+                hasTrailingCallParen &&
+                item.insertText.includes('(') &&
+                item.insertText.endsWith(')')
+              ) {
+                ci.insertText = item.label;
+              } else {
+                ci.insertText =
+                  item.insertTextFormat === 2
+                    ? new vscode.SnippetString(item.insertText)
+                    : item.insertText;
+              }
             }
             if (item.filterText) {
               ci.filterText = item.filterText;
             }
             if (item.sortText) {
               ci.sortText = item.sortText;
+            }
+            if (Array.isArray(item.additionalTextEdits) && item.additionalTextEdits.length > 0) {
+              ci.additionalTextEdits = item.additionalTextEdits.map((te) =>
+                vscode.TextEdit.replace(
+                  new vscode.Range(
+                    te.range.start.line,
+                    te.range.start.character,
+                    te.range.end.line,
+                    te.range.end.character,
+                  ),
+                  te.newText,
+                ),
+              );
             }
             return ci;
           });
@@ -1033,7 +1098,12 @@ export async function activate(
     vscode.languages.registerFoldingRangeProvider(SHADER_SELECTOR, shaderFoldingRangeProvider),
     vscode.languages.registerColorProvider(SHADER_SELECTOR, shaderColorProvider),
     vscode.commands.registerCommand('unitySense.testCurrentShader', () =>
-      executeShaderLiveTestCommand(shaderGraph, shaderDiagnosticCollection, shaderLiveOutputChannel),
+      executeShaderLiveTestCommand(
+        shaderGraph,
+        shaderDiagnosticCollection,
+        shaderLiveOutputChannel,
+        unityShaderLogProvider,
+      ),
     ),
   );
   if (typeof vscode.window.registerTreeDataProvider === 'function') {
@@ -1113,6 +1183,7 @@ export async function activate(
   await riderHighlightingManager.initialize();
   const gitBlameProvider = new RiderGitBlameProvider(undefined, context);
   const autoIndentManager = new CodeAutoIndentManager();
+  const csharpInactiveDecorator = new CSharpInactiveBranchDecorator(unityContext.projectRoot);
 
   disposables.push(
     unityShaderLogProvider,
@@ -1122,6 +1193,7 @@ export async function activate(
     ...registerGitBlameCommands(gitBlameProvider),
     autoIndentManager,
     registerAutoIndentCommand(autoIndentManager),
+    csharpInactiveDecorator,
     csharpDefinitionProvider,
     asmdefProvider,
     asmdefDiagCollection,

@@ -88,6 +88,7 @@ describe('RiderHighlightingManager', () => {
     assert.equal(appliedSemantic.rules?.['field:csharp'], '#65C3CC');
     assert.equal(appliedSemantic.rules?.['method:csharp'], '#3ACC9B');
     assert.equal(appliedSemantic.rules?.['punctuation:csharp'], '#BDBDBD');
+    assert.equal(appliedSemantic.rules?.['excludedCode:csharp'], undefined);
 
     const appliedTokens = vscode.__mock.configStore.get('editor.tokenColorCustomizations') as {
       textMateRules?: TextMateRule[];
@@ -170,6 +171,23 @@ describe('RiderHighlightingManager', () => {
     manager.dispose();
   });
 
+  it('cleans up stale flat-grey excludedCode:csharp=#6E7681 on overlay apply', async () => {
+    vscode.__mock.configStore.set('unitySense.csharp.riderHighlighting.enabled', true);
+    vscode.__mock.configStore.set('editor.semanticTokenColorCustomizations', {
+      enabled: true,
+      rules: {
+        'excludedCode:csharp': '#6E7681',
+      },
+    });
+    const manager = new RiderHighlightingManager();
+    await manager.initialize();
+    const applied = vscode.__mock.configStore.get('editor.semanticTokenColorCustomizations') as {
+      rules?: Record<string, unknown>;
+    };
+    assert.equal(applied.rules?.['excludedCode:csharp'], undefined);
+    manager.dispose();
+  });
+
   it('scopes all semantic rules to :csharp and orders C# operator-expression keywords after punctuation/arrows', () => {
     const rules = buildRiderCSharpSemanticRules(false);
     for (const key of Object.keys(rules)) {
@@ -186,5 +204,37 @@ describe('RiderHighlightingManager', () => {
       (r) => Array.isArray(r.scope) && r.scope.includes('keyword.type.cs'),
     );
     assert.ok(keywordIdx >= 0 && arrowIdx > keywordIdx && newExprIdx > arrowIdx);
+  });
+
+  it('suspends Rider Dark overlay on Light themes without modifying Light theme colors, and restores on Dark themes', async () => {
+    const winWithTheme = vscode.window as unknown as {
+      activeColorTheme?: { kind?: number };
+    };
+    const prevTheme = winWithTheme.activeColorTheme;
+    try {
+      winWithTheme.activeColorTheme = { kind: 2 }; // Dark
+      const manager = new RiderHighlightingManager();
+      await manager.initialize();
+      await manager.toggle();
+      assert.equal(manager.isEnabled(), true);
+      assert.equal(vscode.__mock.configStore.has('editor.semanticTokenColorCustomizations'), true);
+      assert.equal(vscode.__mock.configStore.has('editor.tokenColorCustomizations'), true);
+
+      // Switch to Light theme -> overlay must be suspended & removed while enabled stays true
+      winWithTheme.activeColorTheme = { kind: 1 };
+      await manager.syncFromConfig();
+      assert.equal(manager.isEnabled(), true);
+      assert.equal(vscode.__mock.configStore.has('editor.semanticTokenColorCustomizations'), false);
+      assert.equal(vscode.__mock.configStore.has('editor.tokenColorCustomizations'), false);
+
+      // Switch back to Dark theme -> Rider Dark overlay automatically re-applies
+      winWithTheme.activeColorTheme = { kind: 2 };
+      await manager.syncFromConfig();
+      assert.equal(vscode.__mock.configStore.has('editor.semanticTokenColorCustomizations'), true);
+      assert.equal(vscode.__mock.configStore.has('editor.tokenColorCustomizations'), true);
+      manager.dispose();
+    } finally {
+      winWithTheme.activeColorTheme = prevTheme;
+    }
   });
 });
