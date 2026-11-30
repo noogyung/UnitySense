@@ -312,12 +312,21 @@ export class IncludeDependencyGraph {
     const st = fs.statSync(canon);
     const cached = this.diskCache.get(key);
     if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      // Refresh LRU insertion order
+      this.diskCache.delete(key);
+      this.diskCache.set(key, cached);
       return cached.parsed;
     }
 
     const content = fs.readFileSync(canon, 'utf8');
     const uri = this.toUri(canon);
     const parsed = parseHlslSymbols(content, canon, uri, this.prepass);
+    if (this.diskCache.size >= 500) {
+      const oldestKey = this.diskCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.diskCache.delete(oldestKey);
+      }
+    }
     this.diskCache.set(key, {
       mtimeMs: st.mtimeMs,
       size: st.size,

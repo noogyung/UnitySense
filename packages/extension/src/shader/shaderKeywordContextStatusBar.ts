@@ -1021,6 +1021,13 @@ export class ShaderKeywordContextStatusBar implements vscode.Disposable {
           }, 200);
         }
       }),
+      ...(typeof vscode.workspace.onDidCloseTextDocument === 'function'
+        ? [
+            vscode.workspace.onDidCloseTextDocument((doc) => {
+              this.keywordsByUri.delete(doc.uri.toString());
+            }),
+          ]
+        : []),
     );
 
     this.updateForDocument(vscode.window.activeTextEditor?.document);

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityBrain.Daemon.Indexing;
@@ -40,14 +41,14 @@ public sealed record IndexRebuildResultDto(
     int IndexedAssets,
     double ElapsedMs);
 
-public sealed class BinaryIndexCache
+public sealed class BinaryIndexCache : IDisposable
 {
     private const uint MagicHeader = 0x58494255; // "UBIX" little-endian
-    private const uint FormatVersion = 2;
+    private const uint FormatVersion = 3;
+    private const int ChecksumByteLength = 32;
 
     private readonly object _stateLock = new();
     private readonly SemaphoreSlim _rebuildLock = new(1, 1);
-    private readonly MetaGuidMap _metaMap = new();
     private Dictionary<string, CachedAssetEntry> _assetEntries = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, CachedMetaEntry> _metaEntries = new(StringComparer.OrdinalIgnoreCase);
 
@@ -72,6 +73,19 @@ public sealed class BinaryIndexCache
         long Length,
         AssetDocumentIndex Document);
 
+    public void Dispose()
+    {
+        _rebuildLock.Dispose();
+    }
+
+    public void MarkIndexing()
+    {
+        lock (_stateLock)
+        {
+            _state = "indexing";
+        }
+    }
+
     public IndexStatusDto GetStatus()
     {
         lock (_stateLock)
@@ -79,7 +93,7 @@ public sealed class BinaryIndexCache
             return new IndexStatusDto(
                 _state,
                 _assetEntries.Count,
-                _metaMap.Count,
+                _metaEntries.Count,
                 _lastBuildMs);
         }
     }
@@ -288,7 +302,13 @@ public sealed class BinaryIndexCache
         }
         finally
         {
-            _rebuildLock.Release();
+            try
+            {
+                _rebuildLock.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
     }
 
@@ -310,33 +330,65 @@ public sealed class BinaryIndexCache
         string? trimmedGuid = string.IsNullOrWhiteSpace(scriptGuid) ? null : scriptGuid.Trim();
         string? trimmedClass = string.IsNullOrWhiteSpace(className) ? null : className.Trim();
 
-        var results = new List<AssetUsageLocationDto>();
         lock (_stateLock)
         {
-            if (!_callbacksByMethod.TryGetValue(trimmedMethod, out var entries))
+            return FindByMethodCore(trimmedGuid, trimmedClass, trimmedMethod);
+        }
+    }
+
+    public Dictionary<string, List<AssetUsageLocationDto>> FindByMethods(
+        string? guid,
+        string? className,
+        IReadOnlyList<string> methodNames)
+    {
+        var results = new Dictionary<string, List<AssetUsageLocationDto>>(StringComparer.Ordinal);
+        if (methodNames == null || methodNames.Count == 0)
+        {
+            return results;
+        }
+
+        string? trimmedGuid = string.IsNullOrWhiteSpace(guid) ? null : guid.Trim();
+        string? trimmedClass = string.IsNullOrWhiteSpace(className) ? null : className.Trim();
+
+        lock (_stateLock)
+        {
+            foreach (var rawMethod in methodNames)
             {
-                return results;
+                if (string.IsNullOrWhiteSpace(rawMethod)) continue;
+                string trimmedMethod = rawMethod.Trim();
+                if (results.ContainsKey(trimmedMethod)) continue;
+                results[trimmedMethod] = FindByMethodCore(trimmedGuid, trimmedClass, trimmedMethod);
             }
+        }
+        return results;
+    }
 
-            foreach (var entry in entries)
+    private List<AssetUsageLocationDto> FindByMethodCore(string? trimmedGuid, string? trimmedClass, string trimmedMethod)
+    {
+        var results = new List<AssetUsageLocationDto>();
+        if (!_callbacksByMethod.TryGetValue(trimmedMethod, out var entries))
+        {
+            return results;
+        }
+
+        foreach (var entry in entries)
+        {
+            bool guidMatch = trimmedGuid != null &&
+                             !string.IsNullOrEmpty(entry.TargetScriptGuid) &&
+                             string.Equals(entry.TargetScriptGuid, trimmedGuid, StringComparison.OrdinalIgnoreCase);
+
+            bool classMatch = trimmedClass != null &&
+                              !string.IsNullOrEmpty(entry.TargetTypeName) &&
+                              string.Equals(entry.TargetTypeName, trimmedClass, StringComparison.Ordinal);
+
+            if (trimmedGuid == null && trimmedClass == null)
             {
-                bool guidMatch = trimmedGuid != null &&
-                                 !string.IsNullOrEmpty(entry.TargetScriptGuid) &&
-                                 string.Equals(entry.TargetScriptGuid, trimmedGuid, StringComparison.OrdinalIgnoreCase);
-
-                bool classMatch = trimmedClass != null &&
-                                  !string.IsNullOrEmpty(entry.TargetTypeName) &&
-                                  string.Equals(entry.TargetTypeName, trimmedClass, StringComparison.Ordinal);
-
-                if (trimmedGuid == null && trimmedClass == null)
-                {
-                    results.Add(entry.Location);
-                }
-                else if (guidMatch || (string.IsNullOrEmpty(entry.TargetScriptGuid) && classMatch) ||
-                         (trimmedGuid == null && classMatch))
-                {
-                    results.Add(entry.Location);
-                }
+                results.Add(entry.Location);
+            }
+            else if (guidMatch || (string.IsNullOrEmpty(entry.TargetScriptGuid) && classMatch) ||
+                     (trimmedGuid == null && classMatch))
+            {
+                results.Add(entry.Location);
             }
         }
         return results;
@@ -507,12 +559,6 @@ public sealed class BinaryIndexCache
             }
         }
 
-        _metaMap.Clear();
-        foreach (var me in nextMetas.Values)
-        {
-            _metaMap.SetMapping(me.Guid, me.AssetRelPath, me.MetaRelPath, new FileStamp(me.LastWriteUtcTicks, me.Length));
-        }
-
         lock (_stateLock)
         {
             _assetEntries = nextAssets;
@@ -538,8 +584,8 @@ public sealed class BinaryIndexCache
         string tempPath = $"{cacheFilePath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
-            using (var writer = new BinaryWriter(fs))
+            using (var ms = new MemoryStream(capacity: 65536))
+            using (var writer = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))
             {
                 writer.Write(MagicHeader);
                 writer.Write(FormatVersion);
@@ -602,9 +648,19 @@ public sealed class BinaryIndexCache
                         writer.Write(sv.Line);
                     }
                 }
+
+                writer.Flush();
+                byte[] payload = ms.GetBuffer();
+                int payloadLength = (int)ms.Length;
+                byte[] checksum = SHA256.HashData(payload.AsSpan(0, payloadLength));
+
+                using var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536);
+                fs.Write(payload, 0, payloadLength);
+                fs.Write(checksum, 0, checksum.Length);
+                fs.Flush();
             }
 
-            File.Move(tempPath, cacheFilePath, overwrite: true);
+            MoveWithRetry(tempPath, cacheFilePath);
         }
         finally
         {
@@ -615,6 +671,23 @@ public sealed class BinaryIndexCache
             catch
             {
                 // Ignore temp cleanup failure
+            }
+        }
+    }
+
+    private static void MoveWithRetry(string sourcePath, string destinationPath)
+    {
+        const int maxAttempts = 5;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            try
+            {
+                File.Move(sourcePath, destinationPath, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < maxAttempts)
+            {
+                Thread.Sleep(15 * attempt);
             }
         }
     }
@@ -634,10 +707,26 @@ public sealed class BinaryIndexCache
 
         try
         {
-            using var fs = new FileStream(cacheFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
+            byte[] allBytes = File.ReadAllBytes(cacheFilePath);
+            if (allBytes.Length < 16 + ChecksumByteLength)
+            {
+                return false;
+            }
+
+            int payloadLength = allBytes.Length - ChecksumByteLength;
+            ReadOnlySpan<byte> payloadSpan = allBytes.AsSpan(0, payloadLength);
+            ReadOnlySpan<byte> storedChecksum = allBytes.AsSpan(payloadLength, ChecksumByteLength);
+            Span<byte> actualChecksum = stackalloc byte[ChecksumByteLength];
+            SHA256.HashData(payloadSpan, actualChecksum);
+            if (!CryptographicOperations.FixedTimeEquals(storedChecksum, actualChecksum))
+            {
+                return false;
+            }
+
+            using var fs = new MemoryStream(allBytes, 0, payloadLength, writable: false);
             using var reader = new BinaryReader(fs);
 
-            if (fs.Length < 16 || reader.ReadUInt32() != MagicHeader || reader.ReadUInt32() != FormatVersion)
+            if (reader.ReadUInt32() != MagicHeader || reader.ReadUInt32() != FormatVersion)
             {
                 return false;
             }

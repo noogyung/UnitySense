@@ -238,9 +238,20 @@ function collectShaderFilesInRoot(rootDir: string): string[] {
     return results;
   }
 
+  const visitedDirs = new Set<string>();
   const stack: string[] = [rootDir];
   while (stack.length > 0) {
     const current = stack.pop()!;
+    let realCurrent: string;
+    try {
+      realCurrent = fs.realpathSync(current);
+    } catch {
+      continue;
+    }
+    const dirKey = process.platform === 'win32' ? realCurrent.toLowerCase() : realCurrent;
+    if (visitedDirs.has(dirKey)) continue;
+    visitedDirs.add(dirKey);
+
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(current, { withFileTypes: true });
@@ -442,7 +453,7 @@ export function resolveShaderDefinitionByName(
   const trimmedName = shaderName.trim();
   let index = getOrBuildShaderNameIndex(resolver, fromFilePath);
   let shaderLoc = index.get(trimmedName);
-  if (!shaderLoc || !fs.existsSync(shaderLoc.filePath)) {
+  if (shaderLoc && !fs.existsSync(shaderLoc.filePath)) {
     invalidateShaderNameCache(getResolverProjectRoot(resolver));
     index = getOrBuildShaderNameIndex(resolver, fromFilePath);
     shaderLoc = index.get(trimmedName);

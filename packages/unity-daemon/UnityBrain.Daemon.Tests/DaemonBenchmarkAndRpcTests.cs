@@ -183,9 +183,10 @@ MonoBehaviour:
             output.Position = 0;
 
             var responses = new Dictionary<long, JsonElement>();
+            var responseBuffer = new RpcServer.StreamFrameBuffer();
             while (true)
             {
-                var frame = await RpcServer.ReadFrameAsync(output, default).ConfigureAwait(false);
+                var frame = await RpcServer.ReadFrameAsync(output, responseBuffer, default).ConfigureAwait(false);
                 if (frame == null) break;
                 using var doc = JsonDocument.Parse(frame);
                 long id = doc.RootElement.GetProperty("id").GetInt64();
@@ -395,10 +396,11 @@ PrefabInstance:
         stream.Write(frame3LfOnly, 0, frame3LfOnly.Length);
         stream.Position = 0;
 
-        byte[]? read1 = await RpcServer.ReadFrameAsync(stream, default).ConfigureAwait(false);
-        byte[]? read2 = await RpcServer.ReadFrameAsync(stream, default).ConfigureAwait(false);
-        byte[]? read3 = await RpcServer.ReadFrameAsync(stream, default).ConfigureAwait(false);
-        byte[]? eof = await RpcServer.ReadFrameAsync(stream, default).ConfigureAwait(false);
+        var frameBuffer = new RpcServer.StreamFrameBuffer();
+        byte[]? read1 = await RpcServer.ReadFrameAsync(stream, frameBuffer, default).ConfigureAwait(false);
+        byte[]? read2 = await RpcServer.ReadFrameAsync(stream, frameBuffer, default).ConfigureAwait(false);
+        byte[]? read3 = await RpcServer.ReadFrameAsync(stream, frameBuffer, default).ConfigureAwait(false);
+        byte[]? eof = await RpcServer.ReadFrameAsync(stream, frameBuffer, default).ConfigureAwait(false);
 
         AssertEx.True(read1 != null);
         AssertEx.True(read2 != null);
@@ -448,9 +450,10 @@ PrefabInstance:
             await server.RunAsync(input, output).ConfigureAwait(false);
             output.Position = 0;
 
-            byte[]? frame1 = await RpcServer.ReadFrameAsync(output, default).ConfigureAwait(false);
-            byte[]? frame2 = await RpcServer.ReadFrameAsync(output, default).ConfigureAwait(false);
-            byte[]? eof = await RpcServer.ReadFrameAsync(output, default).ConfigureAwait(false);
+            var responseBuffer = new RpcServer.StreamFrameBuffer();
+            byte[]? frame1 = await RpcServer.ReadFrameAsync(output, responseBuffer, default).ConfigureAwait(false);
+            byte[]? frame2 = await RpcServer.ReadFrameAsync(output, responseBuffer, default).ConfigureAwait(false);
+            byte[]? eof = await RpcServer.ReadFrameAsync(output, responseBuffer, default).ConfigureAwait(false);
 
             AssertEx.True(frame1 != null, "Expected Parse Error response frame");
             AssertEx.True(frame2 != null, "Expected shutdown response frame");
@@ -466,6 +469,173 @@ PrefabInstance:
             using var doc2 = JsonDocument.Parse(frame2!);
             AssertEx.Equal(99, doc2.RootElement.GetProperty("id").GetInt64());
             AssertEx.True(doc2.RootElement.GetProperty("result").GetProperty("ok").GetBoolean());
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task HandlesUsageFindByMethodsBatchOverStdioJsonRpc()
+    {
+        string tempRoot = Path.Combine(
+            Directory.GetCurrentDirectory(),
+            "test-output",
+            "daemon-batch-methods-" + Guid.NewGuid().ToString("N"));
+        string scenesDir = Path.Combine(tempRoot, "Assets", "Scenes");
+        string cacheFile = Path.Combine(tempRoot, "Library", "UnityBrainCache", "asset-index.bin");
+        Directory.CreateDirectory(scenesDir);
+
+        try
+        {
+            string scenePath = Path.Combine(scenesDir, "Batch.unity");
+            File.WriteAllText(scenePath + ".meta", "fileFormatVersion: 2\nguid: abcdefabcdefabcdefabcdefabcdef12\n");
+            File.WriteAllText(scenePath, $@"%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &10
+GameObject:
+  m_Name: PlayerHero
+--- !u!4 &11
+Transform:
+  m_GameObject: {{fileID: 10}}
+  m_Father: {{fileID: 0}}
+--- !u!114 &12
+MonoBehaviour:
+  m_GameObject: {{fileID: 10}}
+  m_Script: {{fileID: 11500000, guid: {PlayerScriptGuid}, type: 3}}
+--- !u!114 &13
+MonoBehaviour:
+  m_GameObject: {{fileID: 10}}
+  m_Script: {{fileID: 11500000, guid: 99999999999999999999999999999999, type: 3}}
+  m_OnClick:
+    m_PersistentCalls:
+      m_Calls:
+        - m_Target: {{fileID: 12}}
+          m_TargetAssemblyTypeName: PlayerController, Assembly-CSharp
+          m_MethodName: OnJumpPressed
+        - m_Target: {{fileID: 12}}
+          m_TargetAssemblyTypeName: PlayerController, Assembly-CSharp
+          m_MethodName: OnAttackPressed
+");
+
+            using var cache = new BinaryIndexCache();
+            cache.BuildOrUpdateIndex(tempRoot, cacheFile, forceRebuild: true);
+            using var server = new RpcServer(cache, tempRoot, cacheFile);
+
+            using var input = new MemoryStream();
+            byte[] req1 = RpcServer.EncodeFrame(new
+            {
+                jsonrpc = "2.0",
+                id = 1,
+                method = "usage/findByMethods",
+                @params = new
+                {
+                    scriptGuid = PlayerScriptGuid,
+                    className = "PlayerController",
+                    methodNames = new[] { "OnJumpPressed", "OnAttackPressed", "MissingMethod" },
+                },
+            });
+            byte[] req2 = RpcServer.EncodeFrame(new { jsonrpc = "2.0", id = 2, method = "shutdown", @params = new { } });
+            input.Write(req1, 0, req1.Length);
+            input.Write(req2, 0, req2.Length);
+            input.Position = 0;
+
+            using var output = new MemoryStream();
+            await server.RunAsync(input, output).ConfigureAwait(false);
+            output.Position = 0;
+
+            var buf = new RpcServer.StreamFrameBuffer();
+            byte[]? frame1 = await RpcServer.ReadFrameAsync(output, buf, default).ConfigureAwait(false);
+            byte[]? frame2 = await RpcServer.ReadFrameAsync(output, buf, default).ConfigureAwait(false);
+            AssertEx.True(frame1 != null);
+            AssertEx.True(frame2 != null);
+
+            using var doc1 = JsonDocument.Parse(frame1!);
+            var byMethod = doc1.RootElement.GetProperty("result").GetProperty("locationsByMethod");
+            AssertEx.Equal(1, byMethod.GetProperty("OnJumpPressed").GetArrayLength());
+            AssertEx.Equal(1, byMethod.GetProperty("OnAttackPressed").GetArrayLength());
+            AssertEx.Equal(0, byMethod.GetProperty("MissingMethod").GetArrayLength());
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task RecoversFromMalformedAndOversizedHeadersWithoutStreamDesync()
+    {
+        string tempRoot = Path.Combine(
+            Directory.GetCurrentDirectory(),
+            "test-output",
+            "daemon-header-desync-" + Guid.NewGuid().ToString("N"));
+        string cacheFile = Path.Combine(tempRoot, "Library", "UnityBrainCache", "asset-index.bin");
+        Directory.CreateDirectory(tempRoot);
+
+        try
+        {
+            using var cache = new BinaryIndexCache();
+            using var server = new RpcServer(cache, tempRoot, cacheFile);
+
+            using var input = new MemoryStream();
+            byte[] missingLenHeader = Encoding.ASCII.GetBytes("X-Malformed: 1\r\n\r\n");
+            byte[] negativeLenHeader = Encoding.ASCII.GetBytes("Content-Length: -5\r\n\r\n");
+            byte[] oversizedHeader = Encoding.ASCII.GetBytes("X-Huge: " + new string('a', 9000));
+            byte[] shutdownFrame = RpcServer.EncodeFrame(new
+            {
+                jsonrpc = "2.0",
+                id = 77,
+                method = "shutdown",
+                @params = new { },
+            });
+
+            // 1) Malformed + negative Content-Length headers followed by valid shutdown frame
+            input.Write(missingLenHeader, 0, missingLenHeader.Length);
+            input.Write(negativeLenHeader, 0, negativeLenHeader.Length);
+            input.Write(shutdownFrame, 0, shutdownFrame.Length);
+            input.Position = 0;
+
+            using var output = new MemoryStream();
+            await server.RunAsync(input, output).ConfigureAwait(false);
+            output.Position = 0;
+
+            var buf = new RpcServer.StreamFrameBuffer();
+            byte[]? err1 = await RpcServer.ReadFrameAsync(output, buf, default).ConfigureAwait(false);
+            byte[]? err2 = await RpcServer.ReadFrameAsync(output, buf, default).ConfigureAwait(false);
+            byte[]? okShutdown = await RpcServer.ReadFrameAsync(output, buf, default).ConfigureAwait(false);
+            byte[]? eof = await RpcServer.ReadFrameAsync(output, buf, default).ConfigureAwait(false);
+
+            AssertEx.True(err1 != null);
+            AssertEx.True(err2 != null);
+            AssertEx.True(okShutdown != null);
+            AssertEx.True(eof == null);
+
+            using var errDoc1 = JsonDocument.Parse(err1!);
+            using var errDoc2 = JsonDocument.Parse(err2!);
+            using var okDoc = JsonDocument.Parse(okShutdown!);
+            AssertEx.Equal(-32700, errDoc1.RootElement.GetProperty("error").GetProperty("code").GetInt32());
+            AssertEx.Equal(-32700, errDoc2.RootElement.GetProperty("error").GetProperty("code").GetInt32());
+            AssertEx.Equal(77, okDoc.RootElement.GetProperty("id").GetInt64());
+            AssertEx.True(okDoc.RootElement.GetProperty("result").GetProperty("ok").GetBoolean());
+
+            // 2) Oversized header (> 8192 bytes without terminator) resets buffer and returns -32700
+            using var oversizedInput = new MemoryStream(oversizedHeader);
+            using var oversizedOutput = new MemoryStream();
+            await server.RunAsync(oversizedInput, oversizedOutput).ConfigureAwait(false);
+            oversizedOutput.Position = 0;
+
+            var buf2 = new RpcServer.StreamFrameBuffer();
+            byte[]? oversizedErr = await RpcServer.ReadFrameAsync(oversizedOutput, buf2, default).ConfigureAwait(false);
+            AssertEx.True(oversizedErr != null);
+            using var oversizedDoc = JsonDocument.Parse(oversizedErr!);
+            AssertEx.Equal(-32700, oversizedDoc.RootElement.GetProperty("error").GetProperty("code").GetInt32());
         }
         finally
         {

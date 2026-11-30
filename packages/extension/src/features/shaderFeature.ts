@@ -11,6 +11,7 @@ import {
   SHADER_LANGUAGE_IDS,
 } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
 import type { ShaderSymbolIndex, UnityProjectContext } from '../contracts/index.ts';
+import { sharedWorkspaceFileIndex } from '../core/workspaceFileIndex.ts';
 import {
   findCustomEditorAtPosition,
   invalidateCustomEditorCache,
@@ -56,24 +57,8 @@ export const SHADER_SELECTOR: vscode.DocumentSelector = [
   { pattern: SHADER_EXT_GLOB },
 ];
 
-export function walkShaderFiles(dir: string, out: string[] = []): string[] {
-  if (!fs.existsSync(dir)) return out;
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const entry of entries) {
-    if (entry.name.startsWith('.')) continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      walkShaderFiles(full, out);
-    } else if (entry.isFile() && isShaderFilePath(entry.name)) {
-      out.push(full);
-    }
-  }
-  return out;
+export function walkShaderFiles(dir: string): string[] {
+  return sharedWorkspaceFileIndex.getFiles(dir, SHADER_FILE_EXTENSIONS);
 }
 
 export interface ShaderFeatureHandle {

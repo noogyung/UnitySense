@@ -1466,12 +1466,23 @@ export function collectComputeAndShaderLabDiagnostics(
   const filePath = shaderGraph.normalizeFilePath(doc.uri.toString());
   const virtualDoc = extractVirtualHlslDocument(text, filePath);
   const reachableWalk = shaderGraph.collectReachableFiles(doc.uri.toString());
+  const reachableSymbolMap = new Map<string, Array<(typeof reachableWalk.files)[number]['symbols'][number]>>();
+  for (const rf of reachableWalk.files) {
+    for (const sym of rf.symbols) {
+      let arr = reachableSymbolMap.get(sym.name);
+      if (!arr) {
+        arr = [];
+        reachableSymbolMap.set(sym.name, arr);
+      }
+      arr.push(sym);
+    }
+  }
   const diags: vscode.Diagnostic[] = [];
   const lines = text.split(/\r?\n/);
 
   // 1. Validate #pragma entry points (kernel, vertex, fragment, hull, domain, geometry)
   for (const ep of virtualDoc.pragmas.entryPoints) {
-    const hits = shaderGraph.findSymbolsVisibleFrom(doc.uri.toString(), ep.name, ep.line);
+    const hits = reachableSymbolMap.get(ep.name) ?? [];
     const hasFnOrMacro = hits.some((s) => s.kind === 'function' || s.kind === 'macro');
     if (!hasFnOrMacro) {
       const msg =
@@ -2130,8 +2141,7 @@ export function collectComputeAndShaderLabDiagnostics(
         !HLSL_KNOWN_CALLABLE_NAMES.has(fnName) &&
         !localDeclaredNames.has(fnName)
       ) {
-        const visibleMatches =
-          shaderGraph.findSymbolsVisibleFrom(docUriStr, fnName, lineIdx);
+        const visibleMatches = reachableSymbolMap.get(fnName) ?? [];
         if (visibleMatches.length === 0) {
           diags.push(
             new vscode.Diagnostic(

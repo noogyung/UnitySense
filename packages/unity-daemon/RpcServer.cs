@@ -11,7 +11,7 @@ using UnityBrain.Daemon.Cache;
 
 namespace UnityBrain.Daemon;
 
-public sealed class RpcServer
+public sealed class RpcServer : IDisposable
 {
     private const int MaxHeaderBytes = 8192;
     private const int MaxContentLength = 16 * 1024 * 1024;
@@ -34,9 +34,26 @@ public sealed class RpcServer
         _cacheFilePath = cacheFilePath;
     }
 
+    public void Dispose()
+    {
+        _writeLock.Dispose();
+    }
+
     public async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken = default)
     {
         var readerState = new StreamFrameBuffer();
+        var pendingTasks = new List<Task>();
+        var pendingLock = new object();
+
+        void TrackTask(Task task)
+        {
+            lock (pendingLock)
+            {
+                pendingTasks.RemoveAll(t => t.IsCompleted);
+                pendingTasks.Add(task);
+            }
+        }
+
         while (!cancellationToken.IsCancellationRequested)
         {
             byte[]? payload;
@@ -122,6 +139,7 @@ public sealed class RpcServer
                     object? result = null;
                     string? errorMsg = null;
                     int errorCode = 0;
+                    bool skipInlineResponse = false;
 
                     switch (method)
                     {
@@ -134,7 +152,38 @@ public sealed class RpcServer
                             bool force = paramsEl.ValueKind == JsonValueKind.Object &&
                                          ((paramsEl.TryGetProperty("force", out var fEl) && fEl.ValueKind == JsonValueKind.True) ||
                                           (paramsEl.TryGetProperty("forceFull", out var ffEl) && ffEl.ValueKind == JsonValueKind.True));
-                            result = _cache.BuildOrUpdateIndex(_projectRoot, _cacheFilePath, force);
+                            if (hasId)
+                            {
+                                var capturedId = parsedIdObj;
+                                skipInlineResponse = true;
+                                var rebuildTask = Task.Run(async () =>
+                                {
+                                    try
+                                    {
+                                        var rebuildResult = _cache.BuildOrUpdateIndex(_projectRoot, _cacheFilePath, force);
+                                        await WriteSuccessResponseAsync(output, capturedId, rebuildResult, cancellationToken).ConfigureAwait(false);
+                                    }
+                                    catch (OperationCanceledException)
+                                    {
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        try
+                                        {
+                                            await WriteErrorResponseObjectAsync(output, capturedId, -32603, ex.Message, cancellationToken).ConfigureAwait(false);
+                                        }
+                                        catch
+                                        {
+                                        }
+                                    }
+                                }, cancellationToken);
+                                TrackTask(rebuildTask);
+                            }
+                            else
+                            {
+                                var rebuildTask = Task.Run(() => _cache.BuildOrUpdateIndex(_projectRoot, _cacheFilePath, force), cancellationToken);
+                                TrackTask(rebuildTask);
+                            }
                             break;
                         }
 
@@ -156,6 +205,17 @@ public sealed class RpcServer
                             string methodName = GetStringParam(paramsEl, "methodName") ?? string.Empty;
                             var locations = _cache.FindByMethod(guid, className, methodName);
                             result = new { locations };
+                            break;
+                        }
+
+                        case "usage/findByMethods":
+                        {
+                            string? guid = GetStringParam(paramsEl, "scriptGuid")
+                                        ?? GetStringParam(paramsEl, "guid");
+                            string? className = GetStringParam(paramsEl, "className");
+                            var methodNames = GetStringArrayParam(paramsEl, "methodNames");
+                            var locationsByMethod = _cache.FindByMethods(guid, className, methodNames);
+                            result = new { locationsByMethod };
                             break;
                         }
 
@@ -181,7 +241,7 @@ public sealed class RpcServer
                             break;
                     }
 
-                    if (hasId)
+                    if (hasId && !skipInlineResponse)
                     {
                         if (errorMsg != null)
                         {
@@ -215,6 +275,22 @@ public sealed class RpcServer
                 break;
             }
         }
+
+        Task[] remainingTasks;
+        lock (pendingLock)
+        {
+            remainingTasks = pendingTasks.ToArray();
+        }
+        if (remainingTasks.Length > 0)
+        {
+            try
+            {
+                await Task.WhenAll(remainingTasks).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        }
     }
 
     private static object? ExtractJsonIdValue(JsonElement idEl)
@@ -237,7 +313,7 @@ public sealed class RpcServer
         return combined;
     }
 
-    private sealed class StreamFrameBuffer
+    public sealed class StreamFrameBuffer
     {
         public byte[] Buffer = new byte[8192];
         public int Offset;
@@ -258,64 +334,6 @@ public sealed class RpcServer
                 Offset = 0;
             }
         }
-    }
-
-    public static async Task<byte[]?> ReadFrameAsync(Stream input, CancellationToken cancellationToken)
-    {
-        var headerBytes = new List<byte>(128);
-        var single = new byte[1];
-        int terminatorLength = 0;
-
-        while (true)
-        {
-            int n = await input.ReadAsync(single, 0, 1, cancellationToken).ConfigureAwait(false);
-            if (n == 0)
-            {
-                return null;
-            }
-
-            headerBytes.Add(single[0]);
-            int count = headerBytes.Count;
-            if (count >= 4
-                && headerBytes[count - 4] == '\r'
-                && headerBytes[count - 3] == '\n'
-                && headerBytes[count - 2] == '\r'
-                && headerBytes[count - 1] == '\n')
-            {
-                terminatorLength = 4;
-                break;
-            }
-
-            if (count >= 2
-                && headerBytes[count - 2] == '\n'
-                && headerBytes[count - 1] == '\n')
-            {
-                terminatorLength = 2;
-                break;
-            }
-
-            if (count >= MaxHeaderBytes)
-            {
-                throw new InvalidDataException($"RPC header exceeded {MaxHeaderBytes} bytes.");
-            }
-        }
-
-        string headerText = Encoding.ASCII.GetString(headerBytes.ToArray(), 0, headerBytes.Count - terminatorLength);
-        int contentLength = ParseContentLength(headerText);
-
-        byte[] payload = new byte[contentLength];
-        int filled = 0;
-        while (filled < contentLength)
-        {
-            int read = await input.ReadAsync(payload, filled, contentLength - filled, cancellationToken).ConfigureAwait(false);
-            if (read == 0)
-            {
-                return null;
-            }
-            filled += read;
-        }
-
-        return payload;
     }
 
     private static int ParseContentLength(string headerText)
@@ -346,7 +364,7 @@ public sealed class RpcServer
         return contentLength;
     }
 
-    private static async Task<byte[]?> ReadFrameAsync(Stream input, StreamFrameBuffer state, CancellationToken cancellationToken)
+    public static async Task<byte[]?> ReadFrameAsync(Stream input, StreamFrameBuffer state, CancellationToken cancellationToken = default)
     {
         int headerEndIdx = -1;
         int sepLen = 4;
@@ -387,9 +405,17 @@ public sealed class RpcServer
         }
 
         string headerText = Encoding.ASCII.GetString(state.Buffer, state.Offset, headerEndIdx);
+        int contentLength;
+        try
+        {
+            contentLength = ParseContentLength(headerText);
+        }
+        catch
+        {
+            state.Consume(headerEndIdx + sepLen);
+            throw;
+        }
         state.Consume(headerEndIdx + sepLen);
-
-        int contentLength = ParseContentLength(headerText);
 
         byte[] payload = new byte[contentLength];
         int filled = 0;
@@ -493,5 +519,27 @@ public sealed class RpcServer
             return prop.GetString();
         }
         return null;
+    }
+
+    private static List<string> GetStringArrayParam(JsonElement paramsEl, string propName)
+    {
+        var result = new List<string>();
+        if (paramsEl.ValueKind == JsonValueKind.Object &&
+            paramsEl.TryGetProperty(propName, out var prop) &&
+            prop.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in prop.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    var s = item.GetString();
+                    if (!string.IsNullOrWhiteSpace(s))
+                    {
+                        result.Add(s);
+                    }
+                }
+            }
+        }
+        return result;
     }
 }

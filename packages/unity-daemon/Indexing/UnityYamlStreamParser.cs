@@ -40,6 +40,26 @@ public sealed record AssetDocumentIndex(
 
 public static class UnityYamlStreamParser
 {
+    private static readonly HashSet<string> UnityInternalMonoBehaviourFields = new(StringComparer.Ordinal)
+    {
+        "m_ObjectHideFlags",
+        "m_CorrespondingSourceObject",
+        "m_PrefabInstance",
+        "m_PrefabAsset",
+        "m_GameObject",
+        "m_Enabled",
+        "m_EditorHideFlags",
+        "m_Script",
+        "m_Name",
+        "m_EditorClassIdentifier",
+    };
+
+    private static bool IsUnityInternalField(ReadOnlySpan<char> key)
+    {
+        return key.StartsWith("m_", StringComparison.Ordinal) &&
+               UnityInternalMonoBehaviourFields.Contains(key.ToString());
+    }
+
     public static string ClassifyAssetType(string assetPath)
     {
         if (assetPath.EndsWith(".unity", StringComparison.OrdinalIgnoreCase)) return "scene";
@@ -129,8 +149,10 @@ public static class UnityYamlStreamParser
         PendingMod? activeMod = null;
         bool inPersistentCallsList = false;
         int persistentCallsIndent = 0;
+        int persistentCallsItemIndent = -1;
         bool inModificationsList = false;
         int modificationsIndent = 0;
+        int modificationsItemIndent = -1;
         bool checkedHeader = false;
 
         string? line;
@@ -162,7 +184,9 @@ public static class UnityYamlStreamParser
                 FlushPendingList(currentMb);
                 FlushPendingMod(currentPrefab, ref activeMod);
                 inPersistentCallsList = false;
+                persistentCallsItemIndent = -1;
                 inModificationsList = false;
+                modificationsItemIndent = -1;
                 currentMb = null;
                 currentPrefab = null;
 
@@ -237,6 +261,7 @@ public static class UnityYamlStreamParser
                         currentMb,
                         ref inPersistentCallsList,
                         ref persistentCallsIndent,
+                        ref persistentCallsItemIndent,
                         ref activeCallback);
                     break;
 
@@ -249,6 +274,7 @@ public static class UnityYamlStreamParser
                         prefabOverrides,
                         ref inModificationsList,
                         ref modificationsIndent,
+                        ref modificationsItemIndent,
                         ref activeMod);
                     break;
             }
@@ -383,6 +409,7 @@ public static class UnityYamlStreamParser
         MonoBehaviourBlock mb,
         ref bool inPersistentCallsList,
         ref int persistentCallsIndent,
+        ref int persistentCallsItemIndent,
         ref PendingCallback? activeCallback)
     {
         if (inPersistentCallsList &&
@@ -393,21 +420,30 @@ public static class UnityYamlStreamParser
         {
             FlushPendingCallback(mb, ref activeCallback);
             inPersistentCallsList = false;
+            persistentCallsItemIndent = -1;
         }
 
-        if (inPersistentCallsList && indent == persistentCallsIndent && trimmed.StartsWith("- ", StringComparison.Ordinal))
+        bool isListItemLine = trimmed.StartsWith("- ", StringComparison.Ordinal) || trimmed.SequenceEqual("-");
+        if (inPersistentCallsList &&
+            isListItemLine &&
+            (persistentCallsItemIndent < 0 ? indent >= persistentCallsIndent : indent == persistentCallsItemIndent))
         {
+            persistentCallsItemIndent = indent;
             FlushPendingCallback(mb, ref activeCallback);
             activeCallback = new PendingCallback { MethodLine = lineNumber };
-            ReadOnlySpan<char> itemRest = trimmed.Slice(2).TrimStart();
-            if (TrySplitKeyValue(itemRest, out var k0, out var v0))
+            if (trimmed.StartsWith("- ", StringComparison.Ordinal))
             {
-                ApplyCallbackField(activeCallback, k0, v0, lineNumber);
+                ReadOnlySpan<char> itemRest = trimmed.Slice(2).TrimStart();
+                if (TrySplitKeyValue(itemRest, out var k0, out var v0))
+                {
+                    ApplyCallbackField(activeCallback, k0, v0, lineNumber);
+                }
             }
             return;
         }
 
-        if (inPersistentCallsList && activeCallback != null && indent > persistentCallsIndent)
+        int activeCallbackBaseIndent = persistentCallsItemIndent >= 0 ? persistentCallsItemIndent : persistentCallsIndent;
+        if (inPersistentCallsList && activeCallback != null && indent > activeCallbackBaseIndent)
         {
             if (TrySplitKeyValue(trimmed, out var ck, out var cv))
             {
@@ -440,6 +476,7 @@ public static class UnityYamlStreamParser
                 }
                 inPersistentCallsList = true;
                 persistentCallsIndent = indent;
+                persistentCallsItemIndent = -1;
                 return;
             }
         }
@@ -470,7 +507,7 @@ public static class UnityYamlStreamParser
                 {
                     mb.HasPendingNestedFields = true;
                     if (subVal.Length > 0 &&
-                        !subKey.StartsWith("m_", StringComparison.Ordinal) &&
+                        !IsUnityInternalField(subKey) &&
                         !subKey.SequenceEqual("fileID"))
                     {
                         string cleanSubKey = NormalizeBackingFieldKey(subKey.ToString());
@@ -522,7 +559,7 @@ public static class UnityYamlStreamParser
             return;
         }
 
-        if (key.StartsWith("m_", StringComparison.Ordinal))
+        if (IsUnityInternalField(key))
         {
             return;
         }
@@ -588,6 +625,7 @@ public static class UnityYamlStreamParser
         List<PrefabOverrideBlock> allPrefabs,
         ref bool inModificationsList,
         ref int modificationsIndent,
+        ref int modificationsItemIndent,
         ref PendingMod? activeMod)
     {
         if (inModificationsList &&
@@ -598,21 +636,30 @@ public static class UnityYamlStreamParser
         {
             FlushPendingMod(prefab, ref activeMod);
             inModificationsList = false;
+            modificationsItemIndent = -1;
         }
 
-        if (inModificationsList && indent == modificationsIndent && trimmed.StartsWith("- ", StringComparison.Ordinal))
+        bool isListItemLine = trimmed.StartsWith("- ", StringComparison.Ordinal) || trimmed.SequenceEqual("-");
+        if (inModificationsList &&
+            isListItemLine &&
+            (modificationsItemIndent < 0 ? indent >= modificationsIndent : indent == modificationsItemIndent))
         {
+            modificationsItemIndent = indent;
             FlushPendingMod(prefab, ref activeMod);
             activeMod = new PendingMod { Line = lineNumber };
-            ReadOnlySpan<char> itemRest = trimmed.Slice(2).TrimStart();
-            if (TrySplitKeyValue(itemRest, out var mk0, out var mv0))
+            if (trimmed.StartsWith("- ", StringComparison.Ordinal))
             {
-                ApplyModField(activeMod, mk0, mv0, lineNumber);
+                ReadOnlySpan<char> itemRest = trimmed.Slice(2).TrimStart();
+                if (TrySplitKeyValue(itemRest, out var mk0, out var mv0))
+                {
+                    ApplyModField(activeMod, mk0, mv0, lineNumber);
+                }
             }
             return;
         }
 
-        if (inModificationsList && activeMod != null && indent > modificationsIndent)
+        int activeModBaseIndent = modificationsItemIndent >= 0 ? modificationsItemIndent : modificationsIndent;
+        if (inModificationsList && activeMod != null && indent > activeModBaseIndent)
         {
             if (TrySplitKeyValue(trimmed, out var mk, out var mv))
             {
@@ -632,6 +679,7 @@ public static class UnityYamlStreamParser
             {
                 inModificationsList = true;
                 modificationsIndent = indent;
+                modificationsItemIndent = -1;
                 if (!allPrefabs.Contains(prefab))
                 {
                     allPrefabs.Add(prefab);
@@ -658,10 +706,10 @@ public static class UnityYamlStreamParser
         }
         else if (key.SequenceEqual("objectReference"))
         {
-            var raw = val.Trim().ToString();
-            if (!string.IsNullOrEmpty(raw) && !raw.Contains("fileID: 0}", StringComparison.Ordinal))
+            if (TryExtractFieldFromFlowMap(val, "fileID", out var objRefFileId) &&
+                !string.Equals(objRefFileId, "0", StringComparison.Ordinal))
             {
-                mod.ObjectReference = raw;
+                mod.ObjectReference = val.Trim().ToString();
             }
         }
     }
@@ -840,7 +888,7 @@ public static class UnityYamlStreamParser
             if (idx < 0) return false;
 
             int absIdx = searchFrom + idx;
-            bool validStart = absIdx == 0 || !char.IsLetterOrDigit(val[absIdx - 1]);
+            bool validStart = absIdx == 0 || (!char.IsLetterOrDigit(val[absIdx - 1]) && val[absIdx - 1] != '_');
             int afterKey = absIdx + fieldName.Length;
             if (validStart && afterKey < val.Length && val[afterKey] == ':')
             {

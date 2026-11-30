@@ -53,6 +53,32 @@ const DAEMON_REBUILD_TIMEOUT_MS = 60_000;
 const DAEMON_RETRY_COOLDOWN_MS = 5_000;
 const DAEMON_MAX_STDERR_BYTES = 8192;
 
+function resolveDotnetExecutable(): string {
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'dotnet', 'dotnet.exe'),
+          path.join(os.homedir(), '.dotnet', 'dotnet.exe'),
+        ]
+      : process.platform === 'darwin'
+        ? [
+            '/usr/local/share/dotnet/dotnet',
+            '/opt/homebrew/bin/dotnet',
+            path.join(os.homedir(), '.dotnet', 'dotnet'),
+          ]
+        : [
+            '/usr/bin/dotnet',
+            '/usr/share/dotnet/dotnet',
+            path.join(os.homedir(), '.dotnet', 'dotnet'),
+          ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return 'dotnet';
+}
+
 export class UnityDaemonClient implements vscode.Disposable {
   private readonly projectRoot: string;
   private readonly extensionPath: string;
@@ -127,7 +153,7 @@ export class UnityDaemonClient implements vscode.Disposable {
     const shadowDirSnapshot = this.shadowDaemonDir;
 
     const child = spawn(
-      'dotnet',
+      resolveDotnetExecutable(),
       [daemonDll, '--project-root', this.projectRoot, '--cache-dir', this.cacheDir],
       {
         cwd: this.projectRoot,
@@ -212,16 +238,29 @@ export class UnityDaemonClient implements vscode.Disposable {
         } catch {
           // Ignore closing notification error
         }
-        conn.dispose();
-        try {
-          child.stdin?.end();
-        } catch {
-          // Ignore stdin close error
+        const killTimer = setTimeout(() => {
+          try {
+            conn.dispose();
+          } catch {
+            // Ignore dispose error
+          }
+          try {
+            child.stdin?.end();
+          } catch {
+            // Ignore stdin close error
+          }
+          if (!child.killed) {
+            try {
+              child.kill();
+            } catch {
+              // Ignore kill error
+            }
+          }
+          this.cleanupShadowDir(shadowDirSnapshot);
+        }, 250);
+        if (typeof killTimer.unref === 'function') {
+          killTimer.unref();
         }
-        if (!child.killed) {
-          child.kill();
-        }
-        this.cleanupShadowDir(shadowDirSnapshot);
       },
     };
   }
@@ -357,12 +396,16 @@ export class UnityDaemonClient implements vscode.Disposable {
       method === 'index/rebuild' ? DAEMON_REBUILD_TIMEOUT_MS : DAEMON_REQUEST_TIMEOUT_MS;
 
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const requestPromise = activeTransport.sendRequest<T>(method, params);
+    // Prevent unhandled rejection if timeout wins the race and the underlying connection disposes later
+    void Promise.resolve(requestPromise).catch(() => {});
+
     try {
       const result = await Promise.race([
-        activeTransport.sendRequest<T>(method, params),
+        requestPromise,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
-            if (this.childProcess) {
+            if (method === 'index/rebuild' && this.childProcess) {
               this.resetConnectionState(!this.disposed);
             } else if (!this.disposed) {
               this.lastFailureAt = Date.now();
@@ -426,6 +469,35 @@ export class UnityDaemonClient implements vscode.Disposable {
       { scriptGuid, className, methodName },
     );
     return res?.locations ?? [];
+  }
+
+  public async findByMethods(
+    scriptGuid: string | undefined,
+    className: string | undefined,
+    methodNames: string[],
+  ): Promise<Record<string, AssetUsageLocation[]>> {
+    if (methodNames.length === 0) return {};
+    try {
+      const res = await this.sendRequestWithTimeout<{
+        locationsByMethod?: Record<string, AssetUsageLocation[]>;
+      }>('usage/findByMethods', { scriptGuid, className, methodNames });
+      if (res && typeof res.locationsByMethod === 'object' && res.locationsByMethod !== null) {
+        return res.locationsByMethod;
+      }
+    } catch {
+      // Fallback for legacy mock transports that only implement usage/findByMethod
+    }
+    const entries = await Promise.all(
+      methodNames.map(async (methodName) => ({
+        methodName,
+        locations: await this.findByMethod(scriptGuid, className, methodName).catch(() => []),
+      })),
+    );
+    const out: Record<string, AssetUsageLocation[]> = {};
+    for (const e of entries) {
+      out[e.methodName] = e.locations;
+    }
+    return out;
   }
 
   public async getSerializedValues(
@@ -819,16 +891,19 @@ export class UnityAssetUsageCodeLensProvider implements vscode.CodeLensProvider,
       }
     }
 
-    // 3. Method-level UnityEvent callback CodeLenses
+    // 3. Method-level UnityEvent callback CodeLenses (single batched RPC)
     const candidateMethods = decls.methods.slice(0, 40);
-    const methodResults = await Promise.all(
-      candidateMethods.map(async (m) => ({
-        method: m,
-        locations: await this.daemonClient
-          .findByMethod(scriptGuid, m.className ?? primaryClass, m.methodName)
-          .catch(() => []),
-      })),
-    );
+    const locationsByMethod = await this.daemonClient
+      .findByMethods(
+        scriptGuid,
+        primaryClass,
+        candidateMethods.map((m) => m.methodName),
+      )
+      .catch(() => ({} as Record<string, AssetUsageLocation[]>));
+    const methodResults = candidateMethods.map((m) => ({
+      method: m,
+      locations: locationsByMethod[m.methodName] ?? [],
+    }));
 
     if (token.isCancellationRequested) {
       return [];

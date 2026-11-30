@@ -39,23 +39,19 @@ public static class DaemonEntry
         Directory.CreateDirectory(cacheDir);
         string cacheFilePath = Path.Combine(cacheDir, "asset-index.bin");
 
-        var cache = new BinaryIndexCache();
-        try
-        {
-            cache.BuildOrUpdateIndex(projectRoot, cacheFilePath, forceRebuild: false);
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[UnityBrain.Daemon] Initial index error: {ex.Message}");
-            if (oneShotIndex)
-            {
-                return 1;
-            }
-        }
-
+        using var cache = new BinaryIndexCache();
         if (oneShotIndex)
         {
-            return 0;
+            try
+            {
+                cache.BuildOrUpdateIndex(projectRoot, cacheFilePath, forceRebuild: false);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[UnityBrain.Daemon] Initial index error: {ex.Message}");
+                return 1;
+            }
         }
 
         using var cts = new CancellationTokenSource();
@@ -65,7 +61,20 @@ public static class DaemonEntry
             cts.Cancel();
         };
 
-        var server = new RpcServer(cache, projectRoot, cacheFilePath);
+        cache.MarkIndexing();
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                cache.BuildOrUpdateIndex(projectRoot, cacheFilePath, forceRebuild: false);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[UnityBrain.Daemon] Initial index error: {ex.Message}");
+            }
+        }, cts.Token);
+
+        using var server = new RpcServer(cache, projectRoot, cacheFilePath);
         await server.RunAsync(stdin, stdout, cts.Token).ConfigureAwait(false);
         return 0;
     }

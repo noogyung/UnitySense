@@ -271,4 +271,100 @@ MonoBehaviour:
         AssertEx.Equal("[0 items]", idx.ComponentUsages[0].SerializedValues["emptyTags"]);
         AssertEx.Equal("4.5", idx.ComponentUsages[0].SerializedValues["patrolSpeed"]);
     }
+
+    [Fact]
+    public void PreservesUserMUnderscoreSerializeFieldsWhileSkippingUnityInternalFields()
+    {
+        const string yaml = @"%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &100
+GameObject:
+  m_ObjectHideFlags: 0
+  m_Name: Player
+--- !u!114 &400
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 100}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, type: 3}
+  m_Name: IgnoredInternalName
+  m_EditorClassIdentifier: Assembly-CSharp::Player
+  m_Speed: 12.5
+  m_Target: {fileID: 100}
+  m_Stats:
+    m_Damage: 45
+";
+        var idx = UnityYamlStreamParser.ParseText(yaml, "Assets/Prefabs/Player.prefab", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        AssertEx.Equal(1, idx.ComponentUsages.Count);
+        var values = idx.ComponentUsages[0].SerializedValues;
+
+        AssertEx.Equal("12.5", values["m_Speed"]);
+        AssertEx.Equal("{fileID: 100}", values["m_Target"]);
+        AssertEx.Equal("45", values["m_Stats.m_Damage"]);
+
+        AssertEx.True(!values.ContainsKey("m_Script"), "m_Script must be skipped");
+        AssertEx.True(!values.ContainsKey("m_ObjectHideFlags"), "m_ObjectHideFlags must be skipped");
+        AssertEx.True(!values.ContainsKey("m_GameObject"), "m_GameObject must be skipped");
+        AssertEx.True(!values.ContainsKey("m_Enabled"), "m_Enabled must be skipped");
+        AssertEx.True(!values.ContainsKey("m_Name"), "m_Name must be skipped");
+        AssertEx.True(!values.ContainsKey("m_EditorHideFlags"), "m_EditorHideFlags must be skipped");
+        AssertEx.True(!values.ContainsKey("m_EditorClassIdentifier"), "m_EditorClassIdentifier must be skipped");
+    }
+
+    [Fact]
+    public void ParsesIndentedCallsAndModificationsAndNullObjectReferenceAndUnderscoreFlowKeys()
+    {
+        const string yaml = @"%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &100
+GameObject:
+  m_Name: ButtonGo
+--- !u!4 &101
+Transform:
+  m_GameObject: {fileID: 100}
+  m_Father: {fileID: 0}
+--- !u!114 &400
+MonoBehaviour:
+  m_GameObject: {fileID: 100}
+  m_Script: {fileID: 11500000, guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, type: 3}
+  m_CustomRef: {my_guid: 99999999999999999999999999999999, guid: cccccccccccccccccccccccccccccccc, type: 3}
+--- !u!114 &500
+MonoBehaviour:
+  m_GameObject: {fileID: 100}
+  m_Script: {fileID: 11500000, guid: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, type: 3}
+  m_OnClick:
+    m_PersistentCalls:
+      m_Calls:
+        - m_Target: {fileID: 400}
+          m_TargetAssemblyTypeName: PlayerController, Assembly-CSharp
+          m_MethodName: OnIndentedClick
+          m_Mode: 1
+--- !u!1001 &600
+PrefabInstance:
+  m_TransformParent: {fileID: 101}
+  m_Modification:
+    m_Modifications:
+      - target: {fileID: 9001, guid: dddddddddddddddddddddddddddddddd, type: 3}
+        propertyPath: m_Speed
+        value: 22.5
+        objectReference: {fileID: 0, guid: 00000000000000000000000000000000, type: 0}
+";
+        var idx = UnityYamlStreamParser.ParseText(yaml, "Assets/Scenes/Indented.unity", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
+
+        AssertEx.Equal(1, idx.EventCallbacks.Count);
+        AssertEx.Equal("OnIndentedClick", idx.EventCallbacks[0].MethodName);
+        AssertEx.Equal("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", idx.EventCallbacks[0].TargetScriptGuid);
+
+        var prefabOverride = idx.ComponentUsages.First(c => c.UsageKind == "prefabOverride");
+        AssertEx.Equal("22.5", prefabOverride.SerializedValues["m_Speed"]);
+        AssertEx.Equal("dddddddddddddddddddddddddddddddd", prefabOverride.ScriptGuid);
+
+        // Ensure my_guid did not match guid:, and real guid: cccc... was extracted as serializedReference
+        AssertEx.True(idx.ComponentUsages.Any(c => c.UsageKind == "serializedReference" && c.ScriptGuid == "cccccccccccccccccccccccccccccccc"));
+        AssertEx.True(!idx.ComponentUsages.Any(c => c.ScriptGuid == "99999999999999999999999999999999"));
+    }
 }

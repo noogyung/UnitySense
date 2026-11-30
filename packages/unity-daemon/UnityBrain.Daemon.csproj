@@ -2,13 +2,15 @@
   <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
 
   <PropertyGroup Condition="'$(UseNet8Release)' == 'true'">
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework Condition="'$(TargetFrameworkOverride)' != ''">$(TargetFrameworkOverride)</TargetFramework>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net8.0</TargetFramework>
     <RollForward>Major</RollForward>
     <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
     <GenerateDependencyFile>false</GenerateDependencyFile>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(UseNet8Release)' != 'true'">
+    <TargetFramework Condition="'$(TargetFrameworkOverride)' != ''">$(TargetFrameworkOverride)</TargetFramework>
     <TargetFramework Condition="'$(TargetFramework)' == ''">net$(NETCoreAppMaximumVersion)</TargetFramework>
     <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
     <NoStdLib>true</NoStdLib>
@@ -41,7 +43,8 @@
 
   <Target Name="WriteOfflineRuntimeConfig" AfterTargets="Build" Condition="'$(UseNet8Release)' != 'true'">
     <PropertyGroup>
-      <OfflineRuntimeConfig>{"runtimeOptions":{"tfm":"$(TargetFramework)","rollForward":"Major","framework":{"name":"Microsoft.NETCore.App","version":"$(NETCoreAppMaximumVersion).0"}}}</OfflineRuntimeConfig>
+      <OfflineRuntimeVersion>$(NETCoreAppMaximumVersion).0</OfflineRuntimeVersion>
+      <OfflineRuntimeConfig>{"runtimeOptions":{"tfm":"$(TargetFramework)","rollForward":"Major","framework":{"name":"Microsoft.NETCore.App","version":"$(OfflineRuntimeVersion)"}}}</OfflineRuntimeConfig>
     </PropertyGroup>
     <WriteLinesToFile File="$(TargetDir)$(AssemblyName).runtimeconfig.json" Lines="$(OfflineRuntimeConfig)" Overwrite="true" />
   </Target>

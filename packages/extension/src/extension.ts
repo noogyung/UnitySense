@@ -15,6 +15,7 @@ import type { UnityEventCompletionProvider } from './completion/unityEventGenera
 import type { UnityStringCompletionProvider } from './completion/unityStringCompletionProvider.ts';
 import type { ProjectSettingsCache, UnityApiDatabase, UnityProjectContext } from './contracts/index.ts';
 import { UnityProjectContextManager } from './core/unityProjectContext.ts';
+import { sharedWorkspaceFileIndex } from './core/workspaceFileIndex.ts';
 import { CodeAutoIndentManager, registerAutoIndentCommand } from './editor/codeAutoIndent.ts';
 import { CSharpInactiveBranchDecorator } from './editor/csharpPreprocessorDecorator.ts';
 import { registerAssetFeature } from './features/assetFeature.ts';
@@ -283,7 +284,11 @@ export async function activate(
       const uiAndAsmWatcher = vscode.workspace.createFileSystemWatcher(
         new vscode.RelativePattern(unityContext.projectRoot, pat),
       );
-      const onEco = () => debounceEco(() => ecosystemFeature.invalidateEcosystemCaches());
+      const onEco = () =>
+        debounceEco(() => {
+          sharedWorkspaceFileIndex.invalidate();
+          ecosystemFeature.invalidateEcosystemCaches();
+        });
       disposables.push(
         uiAndAsmWatcher,
         uiAndAsmWatcher.onDidChange(onEco),
@@ -298,6 +303,7 @@ export async function activate(
       );
       const onPackageChanged = () =>
         debouncePkg(() => {
+          sharedWorkspaceFileIndex.invalidate();
           shaderFeature.shaderGraph.getResolver().invalidateCache();
           invalidateCustomEditorCache(unityContext.projectRoot);
           invalidateShaderNameCache(unityContext.projectRoot);
@@ -322,6 +328,7 @@ export async function activate(
     const onShaderFilesChanged = (uri?: vscode.Uri) => {
       if (uri?.fsPath) pendingShaderUris.add(uri.fsPath);
       debounceShader(() => {
+        sharedWorkspaceFileIndex.invalidate(path.join(getActiveContext().projectRoot, 'Assets'));
         const activeCtx = getActiveContext();
         for (const p of pendingShaderUris) {
           shaderFeature.shaderGraph.invalidateFile(p);

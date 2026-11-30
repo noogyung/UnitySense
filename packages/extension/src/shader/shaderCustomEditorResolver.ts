@@ -342,9 +342,20 @@ function collectCsFilesInRoot(rootDir: string, cache: ProjectCustomEditorCache):
     return results;
   }
 
+  const visitedDirs = new Set<string>();
   const stack: string[] = [rootDir];
   while (stack.length > 0) {
     const current = stack.pop()!;
+    let realCurrent: string;
+    try {
+      realCurrent = fs.realpathSync(current);
+    } catch {
+      continue;
+    }
+    const dirKey = process.platform === 'win32' ? realCurrent.toLowerCase() : realCurrent;
+    if (visitedDirs.has(dirKey)) continue;
+    visitedDirs.add(dirKey);
+
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(current, { withFileTypes: true });
@@ -852,7 +863,7 @@ export function resolveCustomEditorProperties(
   if (
     cachedEntry &&
     cachedEntry.packageMapSignature === packageMapSignature &&
-    cachedEntry.result.resolved &&
+    cachedEntry.csGeneration === cache.csGeneration &&
     areFileStatsValid(cachedEntry.fileStats)
   ) {
     return cachedEntry.result;
@@ -957,16 +968,22 @@ export function resolveCustomEditorProperties(
     referencedProperties,
   };
 
-  if (resolved) {
-    cache.entries.set(trimmedEditorName, {
-      packageMapSignature,
-      fileStats: snapshotFileStats(inspectedFiles),
-      csGeneration: cache.csGeneration,
-      result,
-    });
-  } else {
-    cache.entries.delete(trimmedEditorName);
-  }
+  const snapshotNegativeDirStats = (): Array<{ path: string; mtimeMs: number; size: number }> => {
+    const root = getResolverProjectRoot(resolver);
+    const dirs = [
+      path.join(root, 'Assets'),
+      path.join(root, 'Assets', 'Editor'),
+      path.join(root, 'Packages'),
+    ];
+    return snapshotFileStats(dirs);
+  };
+
+  cache.entries.set(trimmedEditorName, {
+    packageMapSignature,
+    fileStats: resolved ? snapshotFileStats(inspectedFiles) : snapshotNegativeDirStats(),
+    csGeneration: cache.csGeneration,
+    result,
+  });
 
   return result;
 }

@@ -86,17 +86,130 @@ export class ShaderExplorerProvider
 
   public getChildren(element?: ShaderExplorerNode): ShaderExplorerNode[] {
     if (element) {
+      if (element.kind === 'file' && !element.children) {
+        return this.buildFileChildren(element.filePath);
+      }
       return element.children ?? [];
     }
     return this.buildRootNodes();
+  }
+
+  private buildFileChildren(filePath: string): ShaderExplorerNode[] {
+    let parsed: ReturnType<IncludeDependencyGraph['getOrParseFile']> = null;
+    try {
+      parsed = this.shaderGraph.getOrParseFile(filePath);
+    } catch {
+      parsed = null;
+    }
+    const children: ShaderExplorerNode[] = [];
+
+    if (/\.(shader|compute|urtshader)$/i.test(filePath) && fs.existsSync(filePath)) {
+      try {
+        const text = fs.readFileSync(filePath, 'utf8');
+        const fileUri = vscode.Uri.file(filePath);
+        const analysis = analyzeShaderVariants(
+          text,
+          this.resolveIncludeText
+            ? { resolveIncludeText: (inc, fromUri) => this.resolveIncludeText!(fileUri, inc, fromUri) }
+            : undefined,
+        );
+        if (analysis.totalVariants > 128) {
+          children.push({
+            kind: 'warning',
+            label: `배리언트 과다 주의 (${analysis.totalVariants}개 > 128)`,
+            description: 'shader_feature_local 검토 권장',
+            filePath,
+            line: analysis.blocks[0]?.anchorLine ?? 0,
+          });
+        }
+      } catch {
+        // Ignore unreadable shader file
+      }
+    }
+
+    if (parsed) {
+      if (parsed.properties.length > 0) {
+        children.push({
+          kind: 'section',
+          label: `Properties (${parsed.properties.length})`,
+          filePath,
+          children: parsed.properties.map((p) => ({
+            kind: 'item',
+            label: p.name,
+            description: `${p.type} · ${p.displayName}`,
+            filePath,
+            line: p.line ?? 0,
+          })),
+        });
+      }
+      const programBlocks = (parsed.blocks ?? []).filter(
+        (b) => b.kind === 'HLSLPROGRAM' || b.kind === 'CGPROGRAM',
+      );
+      if (programBlocks.length > 0) {
+        children.push({
+          kind: 'section',
+          label: `Passes (${programBlocks.length})`,
+          filePath,
+          children: programBlocks.map((b, idx) => ({
+            kind: 'item',
+            label: `Pass #${idx + 1} (${b.kind})`,
+            description: `Line ${b.startLine + 1}`,
+            filePath,
+            line: b.startLine,
+          })),
+        });
+      }
+      if (parsed.pragmas.keywordGroups.length > 0) {
+        children.push({
+          kind: 'section',
+          label: `Keywords (${parsed.pragmas.keywordGroups.length})`,
+          filePath,
+          children: parsed.pragmas.keywordGroups.map((g) => ({
+            kind: 'item',
+            label: `#pragma ${g.directive}`,
+            description: g.keywords.join(' '),
+            filePath,
+            line: g.line,
+          })),
+        });
+      }
+      const fns = parsed.symbols.filter((s) => s.kind === 'function');
+      if (fns.length > 0) {
+        children.push({
+          kind: 'section',
+          label: `Functions (${fns.length})`,
+          filePath,
+          children: fns.map((f) => ({
+            kind: 'item',
+            label: f.name,
+            description: f.returnType ?? 'function',
+            filePath,
+            line: f.line,
+          })),
+        });
+      }
+    }
+
+    return children;
   }
 
   public buildRootNodes(): ShaderExplorerNode[] {
     const root = this.getProjectRoot();
     const scanRoots = [path.join(root, 'Assets'), path.join(root, 'Packages')];
     const files: string[] = [];
+    const visitedDirs = new Set<string>();
     const walk = (dir: string) => {
       if (!fs.existsSync(dir)) return;
+      let realDir: string;
+      try {
+        realDir = fs.realpathSync(dir);
+      } catch {
+        return;
+      }
+      const dirKey = process.platform === 'win32' ? realDir.toLowerCase() : realDir;
+      if (visitedDirs.has(dirKey)) return;
+      visitedDirs.add(dirKey);
+
       let entries: fs.Dirent[];
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -120,111 +233,11 @@ export class ShaderExplorerProvider
 
     return files.map((filePath) => {
       const rel = path.relative(root, filePath).replace(/\\/g, '/');
-      let parsed: ReturnType<IncludeDependencyGraph['getOrParseFile']> = null;
-      try {
-        parsed = this.shaderGraph.getOrParseFile(filePath);
-      } catch {
-        parsed = null;
-      }
-      const children: ShaderExplorerNode[] = [];
-      let variantDesc = '';
-
-      if (/\.(shader|compute|urtshader)$/i.test(filePath) && fs.existsSync(filePath)) {
-        try {
-          const text = fs.readFileSync(filePath, 'utf8');
-          const fileUri = vscode.Uri.file(filePath);
-          const analysis = analyzeShaderVariants(
-            text,
-            this.resolveIncludeText
-              ? { resolveIncludeText: (inc, fromUri) => this.resolveIncludeText!(fileUri, inc, fromUri) }
-              : undefined,
-          );
-          if (analysis.totalVariants > 1) {
-            variantDesc = `${analysis.totalVariants} variants`;
-          }
-          if (analysis.totalVariants > 128) {
-            children.push({
-              kind: 'warning',
-              label: `배리언트 과다 주의 (${analysis.totalVariants}개 > 128)`,
-              description: 'shader_feature_local 검토 권장',
-              filePath,
-              line: analysis.blocks[0]?.anchorLine ?? 0,
-            });
-          }
-        } catch {
-          // Ignore unreadable shader file
-        }
-      }
-
-      if (parsed) {
-        if (parsed.properties.length > 0) {
-          children.push({
-            kind: 'section',
-            label: `Properties (${parsed.properties.length})`,
-            filePath,
-            children: parsed.properties.map((p) => ({
-              kind: 'item',
-              label: p.name,
-              description: `${p.type} · ${p.displayName}`,
-              filePath,
-              line: p.line ?? 0,
-            })),
-          });
-        }
-        const programBlocks = (parsed.blocks ?? []).filter(
-          (b) => b.kind === 'HLSLPROGRAM' || b.kind === 'CGPROGRAM',
-        );
-        if (programBlocks.length > 0) {
-          children.push({
-            kind: 'section',
-            label: `Passes (${programBlocks.length})`,
-            filePath,
-            children: programBlocks.map((b, idx) => ({
-              kind: 'item',
-              label: `Pass #${idx + 1} (${b.kind})`,
-              description: `Line ${b.startLine + 1}`,
-              filePath,
-              line: b.startLine,
-            })),
-          });
-        }
-        if (parsed.pragmas.keywordGroups.length > 0) {
-          children.push({
-            kind: 'section',
-            label: `Keywords (${parsed.pragmas.keywordGroups.length})`,
-            filePath,
-            children: parsed.pragmas.keywordGroups.map((g) => ({
-              kind: 'item',
-              label: `#pragma ${g.directive}`,
-              description: g.keywords.join(' '),
-              filePath,
-              line: g.line,
-            })),
-          });
-        }
-        const fns = parsed.symbols.filter((s) => s.kind === 'function');
-        if (fns.length > 0) {
-          children.push({
-            kind: 'section',
-            label: `Functions (${fns.length})`,
-            filePath,
-            children: fns.map((f) => ({
-              kind: 'item',
-              label: f.name,
-              description: f.returnType ?? 'function',
-              filePath,
-              line: f.line,
-            })),
-          });
-        }
-      }
-
       return {
         kind: 'file',
-        label: parsed?.shaderName ? `${path.basename(filePath)} (${parsed.shaderName})` : path.basename(filePath),
-        description: variantDesc ? `${rel} · ${variantDesc}` : rel,
+        label: path.basename(filePath),
+        description: rel,
         filePath,
-        children,
       };
     });
   }
