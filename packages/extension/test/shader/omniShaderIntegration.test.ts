@@ -1074,6 +1074,9 @@ describe('Omni Shader Integrated Capabilities', () => {
     expect(rootNodes.length).toBe(1);
     expect(rootNodes[0].kind).toBe('file');
     expect(rootNodes[0].children).toBeUndefined();
+    expect(explorer.getTreeItem(rootNodes[0]).collapsibleState).toBe(
+      vscode.TreeItemCollapsibleState.Collapsed,
+    );
 
     const fileChildren = explorer.getChildren(rootNodes[0]);
     expect(fileChildren.length).toBeGreaterThan(0);

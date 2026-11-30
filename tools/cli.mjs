@@ -1042,7 +1042,7 @@ function cmdVerifyInvariants() {
     collectScopes(grammar.repository);
 
     const errs = [];
-    const allowedLangSuffixRe = /(?:^|\\.)(?:cs|shaderlab|hlsl|unity)(?:\\s|$)/;
+    const allowedLangSuffixRe = /(?:^|\\.)(?:cs|shaderlab|hlsl|unity)(?:\\.|\\s|$)/;
     for (const distinguish of [false, true]) {
       const rules = buildRiderTextMateRules(distinguish);
       const ruleScopes = [];

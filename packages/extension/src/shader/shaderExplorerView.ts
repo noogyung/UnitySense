@@ -46,7 +46,7 @@ export class ShaderExplorerProvider
 
   public getTreeItem(element: ShaderExplorerNode): vscode.TreeItem {
     const collapsible =
-      element.children && element.children.length > 0
+      element.kind === 'file' || (element.children && element.children.length > 0)
         ? vscode.TreeItemCollapsibleState.Collapsed
         : vscode.TreeItemCollapsibleState.None;
     const item = new vscode.TreeItem(element.label, collapsible);

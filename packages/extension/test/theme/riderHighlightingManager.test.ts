@@ -238,4 +238,52 @@ describe('RiderHighlightingManager', () => {
       winWithTheme.activeColorTheme = prevTheme;
     }
   });
+
+  it('covers 100% of unity-shaderlab.tmLanguage.json scopes with zero unscoped leaks in buildRiderTextMateRules', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const grammarPath = path.resolve(
+      process.cwd(),
+      'packages/extension/syntaxes/unity-shaderlab.tmLanguage.json',
+    );
+    const grammar = JSON.parse(fs.readFileSync(grammarPath, 'utf8'));
+    const grammarScopes = new Set<string>();
+    const walkScopes = (node: unknown) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        node.forEach(walkScopes);
+        return;
+      }
+      const obj = node as Record<string, unknown>;
+      if (typeof obj.name === 'string' && obj.name.includes('.')) {
+        grammarScopes.add(obj.name);
+      }
+      for (const v of Object.values(obj)) walkScopes(v);
+    };
+    walkScopes(grammar.patterns);
+    walkScopes(grammar.repository);
+
+    const langQualifiedRe = /(?:^|\.)(?:cs|shaderlab|hlsl|unity)(?:\.|\s|$)/;
+    for (const distinguish of [false, true]) {
+      const rules = buildRiderTextMateRules(distinguish);
+      const ruleScopes: string[] = [];
+      for (const rule of rules) {
+        const scopes = Array.isArray(rule.scope) ? rule.scope : [rule.scope];
+        for (const s of scopes) {
+          ruleScopes.push(s);
+          assert.equal(
+            langQualifiedRe.test(s),
+            true,
+            `Unscoped TextMate rule '${s}' in '${rule.name ?? ''}'`,
+          );
+        }
+      }
+      if (!distinguish) {
+        for (const gs of grammarScopes) {
+          const matched = ruleScopes.some((rs) => gs === rs || gs.startsWith(`${rs}.`));
+          assert.equal(matched, true, `Grammar scope '${gs}' missing from RIDER_DARK_TEXTMATE_RULES`);
+        }
+      }
+    }
+  });
 });

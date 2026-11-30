@@ -74,8 +74,18 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'keyword.control.shaderlab',
       'keyword.other.shaderlab',
       'keyword.control.hlsl',
+      'keyword.control.directive.hlsl',
+      'keyword.control.directive.include.hlsl',
+      'keyword.control.directive.pragma.hlsl',
+      'meta.preprocessor.include.hlsl',
+      'meta.preprocessor.pragma.hlsl',
+      'constant.other.pragma-argument.hlsl',
       'storage.type.hlsl',
       'storage.modifier.hlsl',
+      'storage.modifier.attribute.shaderlab',
+      'constant.language.boolean.hlsl',
+      'constant.language.shaderlab.option',
+      'constant.language.unity.matrix',
     ],
     settings: { foreground: '#6C95EB' },
   },
@@ -91,8 +101,11 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'storage.type.generic.cs',
       'storage.type.object.array.cs',
       'entity.name.function.preprocessor.cs',
+      'entity.name.function.preprocessor.hlsl',
       'entity.name.type.shaderlab',
+      'entity.name.type.struct.unity',
       'support.type.hlsl',
+      'support.type.shaderlab.property',
     ],
     settings: { foreground: '#C191FF' },
   },
@@ -117,6 +130,7 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'variable.other.constant.cs',
       'support.variable.semantic.hlsl',
       'variable.other.property.shaderlab',
+      'variable.other.property.unity',
     ],
     settings: { foreground: '#65C3CC' },
   },
@@ -127,6 +141,8 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'support.function.cs',
       'entity.name.function.hlsl',
       'support.function.hlsl',
+      'support.function.intrinsic.hlsl',
+      'support.function.macro.unity',
     ],
     settings: { foreground: '#3ACC9B' },
   },
@@ -148,6 +164,8 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
     scope: [
       'keyword.operator.cs',
       'keyword.operator.arrow.cs',
+      'keyword.operator.hlsl',
+      'keyword.operator.shaderlab',
       'punctuation.cs',
       'punctuation.accessor.cs',
       'punctuation.separator.colon.cs',
@@ -192,17 +210,25 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'string.interpolated.cs',
       'punctuation.definition.string.begin.cs',
       'punctuation.definition.string.end.cs',
+      'string.quoted.double.shaderlab',
+      'string.quoted.other.include.hlsl',
     ],
     settings: { foreground: '#C9A26D' },
   },
   {
     name: `${MANAGED_RULE_PREFIX} String Escape Sequences`,
-    scope: ['constant.character.escape.cs'],
+    scope: ['constant.character.escape.cs', 'constant.character.escape.shaderlab'],
     settings: { foreground: '#E1BFFF' },
   },
   {
     name: `${MANAGED_RULE_PREFIX} Numbers`,
-    scope: ['constant.numeric.cs'],
+    scope: [
+      'constant.numeric.cs',
+      'constant.numeric.hlsl',
+      'constant.numeric.hex.hlsl',
+      'constant.numeric.float.hlsl',
+      'constant.numeric.shaderlab',
+    ],
     settings: { foreground: '#ED94C0' },
   },
   {
@@ -213,6 +239,10 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'comment.block.cs',
       'comment.block.documentation.cs',
       'punctuation.definition.comment.cs',
+      'comment.line.double-slash.shaderlab',
+      'comment.block.shaderlab',
+      'comment.line.double-slash.hlsl',
+      'comment.block.hlsl',
     ],
     settings: { foreground: '#85C46C' },
   },
@@ -293,7 +323,9 @@ export function buildRiderTextMateRules(distinguishStructs: boolean): TextMateRu
       const scopes = Array.isArray(rule.scope) ? rule.scope : [rule.scope];
       return {
         ...rule,
-        scope: scopes.filter((s) => s !== 'entity.name.type.struct.cs' && s !== 'entity.name.type.struct'),
+        scope: scopes.filter(
+          (s) => s !== 'entity.name.type.struct.cs' && s !== 'entity.name.type.struct.unity',
+        ),
         settings: { ...rule.settings },
       };
     }
@@ -307,7 +339,7 @@ export function buildRiderTextMateRules(distinguishStructs: boolean): TextMateRu
   if (distinguishStructs) {
     rules.push({
       name: `${MANAGED_RULE_PREFIX} Distinguished Structs`,
-      scope: ['entity.name.type.struct.cs', 'entity.name.type.struct'],
+      scope: ['entity.name.type.struct.cs', 'entity.name.type.struct.unity'],
       settings: {
         foreground: RIDER_STRUCT_DISTINCT_COLOR,
       },
@@ -367,7 +399,6 @@ export class RiderHighlightingManager implements vscode.Disposable {
     if (!this.state) return;
     if (this.state.get<boolean>(MIGRATED_V113_KEY)) return;
 
-    await this.state.update(MIGRATED_V113_KEY, true);
     const unityCfg = vscode.workspace.getConfiguration('unitySense');
     const inspected = unityCfg.inspect?.<boolean>('csharp.riderHighlighting.distinguishStructs');
     if (inspected?.globalValue === true) {
@@ -377,6 +408,7 @@ export class RiderHighlightingManager implements vscode.Disposable {
         vscode.ConfigurationTarget.Global,
       );
     }
+    await this.state.update(MIGRATED_V113_KEY, true);
   }
 
   public isEnabled(): boolean {
@@ -534,6 +566,10 @@ export class RiderHighlightingManager implements vscode.Disposable {
       vscode.ConfigurationTarget.Global,
       true,
     );
+  }
+
+  public isLightThemeSuspended(): boolean {
+    return this.isActiveLightTheme();
   }
 
   private isActiveLightTheme(): boolean {
@@ -714,11 +750,12 @@ export class RiderHighlightingManager implements vscode.Disposable {
 export function registerToggleRiderHighlightingCommand(manager: RiderHighlightingManager): vscode.Disposable {
   return vscode.commands.registerCommand('unitySense.toggleRiderHighlighting', async () => {
     const enabled = await manager.toggle();
-    void vscode.window.showInformationMessage(
-      enabled
-        ? '[UnitySense] JetBrains Rider Dark 코드 하이라이팅이 활성화되었습니다. (배경·UI 테마 유지)'
-        : '[UnitySense] JetBrains Rider Dark 코드 하이라이팅이 비활성화되고 기존 설정으로 복원되었습니다.',
-    );
+    const message = !enabled
+      ? '[UnitySense] JetBrains Rider Dark 코드 하이라이팅이 비활성화되고 기존 설정으로 복원되었습니다.'
+      : manager.isLightThemeSuspended()
+        ? '[UnitySense] Rider Dark 하이라이팅 설정이 켜졌으나, 현재 Light 테마 사용 중이므로 Dark 테마 전환 시 자동 적용됩니다.'
+        : '[UnitySense] JetBrains Rider Dark 코드 하이라이팅이 활성화되었습니다. (배경·UI 테마 유지)';
+    void vscode.window.showInformationMessage(message);
     return enabled;
   });
 }
