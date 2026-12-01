@@ -26,6 +26,7 @@ public sealed class RpcServer : IDisposable
     private readonly string _projectRoot;
     private readonly string _cacheFilePath;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private volatile Stream? _activeOutput;
 
     public RpcServer(BinaryIndexCache cache, string projectRoot, string cacheFilePath)
     {
@@ -40,6 +41,19 @@ public sealed class RpcServer : IDisposable
     }
 
     public async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken = default)
+    {
+        _activeOutput = output;
+        try
+        {
+            await RunCoreAsync(input, output, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _activeOutput = null;
+        }
+    }
+
+    private async Task RunCoreAsync(Stream input, Stream output, CancellationToken cancellationToken)
     {
         var readerState = new StreamFrameBuffer();
         var pendingTasks = new List<Task>();
@@ -462,16 +476,41 @@ public sealed class RpcServer : IDisposable
         return false;
     }
 
-    private async Task WriteSuccessResponseAsync(Stream output, object? idVal, object? result, CancellationToken ct)
+    public async Task SendNotificationAsync(string method, object? @params = null, CancellationToken cancellationToken = default)
     {
+        var output = _activeOutput;
+        if (output == null)
+        {
+            return;
+        }
+
         byte[] body = JsonSerializer.SerializeToUtf8Bytes(new
         {
             jsonrpc = "2.0",
-            id = idVal,
-            result,
+            method,
+            @params,
         }, JsonOptions);
 
-        await WriteRawJsonFrameAsync(output, body, ct).ConfigureAwait(false);
+        await WriteRawJsonFrameAsync(output, body, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task WriteSuccessResponseAsync(Stream output, object? idVal, object? result, CancellationToken ct)
+    {
+        using var ms = new MemoryStream();
+        using (var jw = new Utf8JsonWriter(ms))
+        {
+            jw.WriteStartObject();
+            jw.WriteString("jsonrpc", "2.0");
+            if (idVal is long l) jw.WriteNumber("id", l);
+            else if (idVal is double d) jw.WriteNumber("id", d);
+            else if (idVal is string s) jw.WriteString("id", s);
+            else jw.WriteNull("id");
+            jw.WritePropertyName("result");
+            JsonSerializer.Serialize(jw, result, JsonOptions);
+            jw.WriteEndObject();
+        }
+
+        await WriteRawJsonFrameAsync(output, ms.ToArray(), ct).ConfigureAwait(false);
     }
 
     private async Task WriteErrorResponseObjectAsync(Stream output, object? idVal, int code, string message, CancellationToken ct)

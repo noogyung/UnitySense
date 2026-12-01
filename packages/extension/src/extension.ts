@@ -304,7 +304,12 @@ export async function activate(
     const pendingShaderUris = new Set<string>();
     const pendingCsPaths = new Set<string>();
 
-    for (const pat of ['Assets/**/*.{asmdef,asmref,uxml,uss}', 'Packages/**/*.{asmdef,asmref,uxml,uss}']) {
+    for (const pat of [
+      'Assets/**/*.{asmdef,asmref,uxml,uss}',
+      'Assets/**/*.asmdef.meta',
+      'Packages/**/*.{asmdef,asmref,uxml,uss}',
+      'Packages/**/*.asmdef.meta',
+    ]) {
       const uiAndAsmWatcher = vscode.workspace.createFileSystemWatcher(
         new vscode.RelativePattern(unityContext.projectRoot, pat),
       );

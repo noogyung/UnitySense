@@ -5,6 +5,13 @@ export interface WorkspaceFileIndexOptions {
   ttlMs?: number;
 }
 
+function normalizeDirKey(dirPath: string): string {
+  const resolved = path.resolve(dirPath);
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? resolved.toLowerCase()
+    : resolved;
+}
+
 /**
  * Cached, symlink-cycle-safe workspace file index to prevent repeated
  * synchronous full-tree directory walks across extension providers.
@@ -28,9 +35,17 @@ export class WorkspaceFileIndex {
       this.cache.clear();
       return;
     }
-    const normPrefix = path.resolve(rootPrefix).toLowerCase();
+    const norm = normalizeDirKey(rootPrefix);
+    const normWithSep = norm.endsWith(path.sep) ? norm : norm + path.sep;
     for (const key of this.cache.keys()) {
-      if (key.toLowerCase().startsWith(normPrefix)) {
+      const sepIdx = key.lastIndexOf('|');
+      const entryDir = sepIdx >= 0 ? key.slice(0, sepIdx) : key;
+      const entryWithSep = entryDir.endsWith(path.sep) ? entryDir : entryDir + path.sep;
+      if (
+        entryDir === norm ||
+        entryDir.startsWith(normWithSep) ||
+        norm.startsWith(entryWithSep)
+      ) {
         this.cache.delete(key);
       }
     }
@@ -38,8 +53,9 @@ export class WorkspaceFileIndex {
 
   public getFiles(rootDir: string, extensions: readonly string[]): string[] {
     const absRoot = path.resolve(rootDir);
+    const dirKey = normalizeDirKey(absRoot);
     const extKey = extensions.map((e) => e.toLowerCase()).sort().join(',');
-    const cacheKey = `${absRoot}|${extKey}`;
+    const cacheKey = `${dirKey}|${extKey}`;
     const now = Date.now();
     const cached = this.cache.get(cacheKey);
     if (cached && cached.expiresAt > now) {

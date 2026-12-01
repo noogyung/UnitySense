@@ -365,6 +365,111 @@ describe('RiderGitBlameProvider', () => {
       const result = await provider.toggleForEditor(editor);
       assert.equal(result, false);
       assert.equal(provider.isAnnotated(uri), false);
+    provider.dispose();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('treats 64-zero SHA-256 hashes as uncommitted in parseGitBlamePorcelain', () => {
+    const sha256Uncommitted = '0'.repeat(64);
+    const sha256Committed = 'a'.repeat(64);
+    const output = [
+      `${sha256Committed} 1 1 1`,
+      'author Alice',
+      'author-mail <alice@example.com>',
+      'author-time 1760400000',
+      'author-tz +0900',
+      'summary Initial commit',
+      'filename Assets/Scripts/Foo.cs',
+      '\tclass Foo {}',
+      `${sha256Uncommitted} 2 2 1`,
+      'author Not Committed Yet',
+      'author-mail <not.committed.yet>',
+      'author-time 1763900000',
+      'author-tz +0900',
+      'summary Version of Foo.cs from index',
+      'filename Assets/Scripts/Foo.cs',
+      '\t// edited line',
+    ].join('\n');
+
+    const parsed = parseGitBlamePorcelain(output);
+    assert.equal(parsed.length, 2);
+    assert.equal(parsed[0].commit.isUncommitted, false);
+    assert.equal(parsed[0].commit.author, 'Alice');
+    assert.equal(parsed[1].commit.isUncommitted, true);
+    assert.equal(parsed[1].commit.author, 'Not Committed Yet');
+    assert.equal(parsed[1].commit.shortSha, '00000000');
+  });
+
+  it('preserves gutter decorations across concurrent renderInlineCurrentLine and split-pane editors', async () => {
+    fs.mkdirSync(TEST_OUTPUT_ROOT, { recursive: true });
+    const tmpDir = fs.mkdtempSync(path.join(TEST_OUTPUT_ROOT, 'unitysense-split-blame-'));
+    const filePath = path.join(tmpDir, 'Split.cs');
+    const content = ['line1', 'line2', 'line3', 'line4'].join('\n');
+    fs.writeFileSync(filePath, content, 'utf8');
+
+    try {
+      vscode.__mock.configStore.set('unitySense.gitBlame.enabled', true);
+      vscode.__mock.configStore.set('unitySense.gitBlame.showGutterColumn', true);
+      vscode.__mock.configStore.set('unitySense.gitBlame.inlineCurrentLine', true);
+
+      const uri = vscode.Uri.file(filePath);
+      const doc = vscode.__mock.createTextDocument(uri, content, 'csharp');
+
+      let resolveBlame!: (val: string | null) => void;
+      let notifyRunnerCalled!: () => void;
+      const runnerCalled = new Promise<void>((resolve) => {
+        notifyRunnerCalled = resolve;
+      });
+      const provider = new RiderGitBlameProvider(
+        () => {
+          notifyRunnerCalled();
+          return new Promise<string | null>((resolve) => {
+            resolveBlame = resolve;
+          });
+        },
+      );
+
+      const editor1Decos = new Map<string, readonly vscode.DecorationOptions[]>();
+      const editor2Decos = new Map<string, readonly vscode.DecorationOptions[]>();
+      const editor1 = {
+        document: doc,
+        selection: new vscode.Selection(new vscode.Position(0, 0), new vscode.Position(0, 0)),
+        setDecorations: (type: vscode.TextEditorDecorationType, ranges: readonly vscode.Range[] | readonly vscode.DecorationOptions[]) => {
+          editor1Decos.set(type.key, ranges as readonly vscode.DecorationOptions[]);
+        },
+      } as unknown as vscode.TextEditor;
+      const editor2 = {
+        document: doc,
+        selection: new vscode.Selection(new vscode.Position(2, 0), new vscode.Position(2, 0)),
+        setDecorations: (type: vscode.TextEditorDecorationType, ranges: readonly vscode.Range[] | readonly vscode.DecorationOptions[]) => {
+          editor2Decos.set(type.key, ranges as readonly vscode.DecorationOptions[]);
+        },
+      } as unknown as vscode.TextEditor;
+
+      // Start concurrent refresh on both split editors, then fire cursor movement on editor1
+      const p1 = provider.refreshEditor(editor1);
+      const p2 = provider.refreshEditor(editor2);
+      vscode.__mock.emitters.onDidChangeTextEditorSelection.fire({
+        textEditor: editor1,
+        selections: [editor1.selection],
+      });
+
+      // Wait until runner is invoked, then resolve blame output
+      await runnerCalled;
+      resolveBlame(SAMPLE_PORCELAIN);
+      await Promise.all([p1, p2]);
+
+      const e1Gutter = Array.from(editor1Decos.values()).find(
+        (arr) => arr.length === 4 && arr[0]?.renderOptions?.before?.contentText !== '▎',
+      );
+      const e2Gutter = Array.from(editor2Decos.values()).find(
+        (arr) => arr.length === 4 && arr[0]?.renderOptions?.before?.contentText !== '▎',
+      );
+      assert.ok(e1Gutter, 'Editor 1 gutter decorations must not be cancelled by cursor movement');
+      assert.ok(e2Gutter, 'Editor 2 gutter decorations must not be cancelled by split editor 1');
+
       provider.dispose();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

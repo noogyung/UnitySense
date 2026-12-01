@@ -44,7 +44,7 @@ public sealed record IndexRebuildResultDto(
 public sealed class BinaryIndexCache : IDisposable
 {
     private const uint MagicHeader = 0x58494255; // "UBIX" little-endian
-    private const uint FormatVersion = 3;
+    private const uint FormatVersion = 4;
     private const int ChecksumByteLength = 32;
 
     private readonly object _stateLock = new();
@@ -425,17 +425,49 @@ public sealed class BinaryIndexCache : IDisposable
         var fieldsByGuid = new Dictionary<string, List<SerializedFieldValueEntryDto>>(StringComparer.OrdinalIgnoreCase);
 
         var componentScriptMap = new Dictionary<(string AssetGuid, string FileId), string>();
+        var prefabParentMap = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var correspondingSourceMap = new Dictionary<(string AssetGuid, string FileId), (string SourceGuid, string SourceFileId)>();
         foreach (var entry in nextAssets.Values)
         {
             var doc = entry.Document;
             if (string.IsNullOrEmpty(doc.AssetGuid)) continue;
+            string normalizedDocGuid = doc.AssetGuid.ToLowerInvariant();
+            if (doc.SourcePrefabGuids != null && doc.SourcePrefabGuids.Count > 0)
+            {
+                if (!prefabParentMap.TryGetValue(normalizedDocGuid, out var parents))
+                {
+                    parents = new List<string>(doc.SourcePrefabGuids.Count);
+                    prefabParentMap[normalizedDocGuid] = parents;
+                }
+                foreach (var parentGuid in doc.SourcePrefabGuids)
+                {
+                    if (!string.IsNullOrEmpty(parentGuid) &&
+                        !parents.Contains(parentGuid, StringComparer.OrdinalIgnoreCase))
+                    {
+                        parents.Add(parentGuid);
+                    }
+                }
+            }
+            if (doc.CorrespondingSources != null)
+            {
+                foreach (var corr in doc.CorrespondingSources)
+                {
+                    if (!string.IsNullOrEmpty(corr.FileId) &&
+                        !string.IsNullOrEmpty(corr.SourceGuid) &&
+                        !string.IsNullOrEmpty(corr.SourceFileId))
+                    {
+                        correspondingSourceMap[(normalizedDocGuid, corr.FileId)] =
+                            (corr.SourceGuid.ToLowerInvariant(), corr.SourceFileId);
+                    }
+                }
+            }
             foreach (var comp in doc.ComponentUsages)
             {
                 if (comp.UsageKind == "component" &&
                     !string.IsNullOrEmpty(comp.FileId) &&
                     !string.IsNullOrEmpty(comp.ScriptGuid))
                 {
-                    componentScriptMap[(doc.AssetGuid.ToLowerInvariant(), comp.FileId)] = comp.ScriptGuid;
+                    componentScriptMap[(normalizedDocGuid, comp.FileId)] = comp.ScriptGuid;
                 }
             }
         }
@@ -461,21 +493,57 @@ public sealed class BinaryIndexCache : IDisposable
         string ResolveOverrideScriptGuid(string rawGuid, string fileId)
         {
             string current = rawGuid;
-            if (string.IsNullOrEmpty(current) || string.IsNullOrEmpty(fileId))
+            string currentFileId = fileId;
+            if (string.IsNullOrEmpty(current) || string.IsNullOrEmpty(currentFileId))
             {
                 return current;
             }
-            for (int hop = 0; hop < 4; hop++)
+            for (int hop = 0; hop < 8; hop++)
             {
-                if (componentScriptMap.TryGetValue((current.ToLowerInvariant(), fileId), out var next) &&
+                string normalizedCurrent = current.ToLowerInvariant();
+                if (componentScriptMap.TryGetValue((normalizedCurrent, currentFileId), out var next) &&
                     !string.Equals(next, current, StringComparison.OrdinalIgnoreCase))
                 {
                     current = next;
+                    continue;
                 }
-                else
+                if (correspondingSourceMap.TryGetValue((normalizedCurrent, currentFileId), out var corr) &&
+                    (!string.Equals(corr.SourceGuid, current, StringComparison.OrdinalIgnoreCase) ||
+                     !string.Equals(corr.SourceFileId, currentFileId, StringComparison.Ordinal)))
                 {
-                    break;
+                    current = corr.SourceGuid;
+                    currentFileId = corr.SourceFileId;
+                    continue;
                 }
+                if (prefabParentMap.TryGetValue(normalizedCurrent, out var parentPrefabs))
+                {
+                    string? matchedParent = null;
+                    if (parentPrefabs.Count == 1)
+                    {
+                        matchedParent = parentPrefabs[0];
+                    }
+                    else
+                    {
+                        foreach (var candidate in parentPrefabs)
+                        {
+                            string normCandidate = candidate.ToLowerInvariant();
+                            if (componentScriptMap.ContainsKey((normCandidate, currentFileId)) ||
+                                correspondingSourceMap.ContainsKey((normCandidate, currentFileId)) ||
+                                prefabParentMap.ContainsKey(normCandidate))
+                            {
+                                matchedParent = candidate;
+                                break;
+                            }
+                        }
+                    }
+                    if (!string.IsNullOrEmpty(matchedParent) &&
+                        !string.Equals(matchedParent, current, StringComparison.OrdinalIgnoreCase))
+                    {
+                        current = matchedParent;
+                        continue;
+                    }
+                }
+                break;
             }
             return current;
         }
@@ -647,6 +715,28 @@ public sealed class BinaryIndexCache : IDisposable
                         writer.Write(sv.FileId);
                         writer.Write(sv.Line);
                     }
+
+                    var srcPrefabs = a.Document.SourcePrefabGuids;
+                    writer.Write(srcPrefabs?.Count ?? 0);
+                    if (srcPrefabs != null)
+                    {
+                        foreach (var sp in srcPrefabs)
+                        {
+                            writer.Write(sp);
+                        }
+                    }
+
+                    var corrSources = a.Document.CorrespondingSources;
+                    writer.Write(corrSources?.Count ?? 0);
+                    if (corrSources != null)
+                    {
+                        foreach (var cs in corrSources)
+                        {
+                            writer.Write(cs.FileId);
+                            writer.Write(cs.SourceGuid);
+                            writer.Write(cs.SourceFileId);
+                        }
+                    }
                 }
 
                 writer.Flush();
@@ -806,11 +896,30 @@ public sealed class BinaryIndexCache : IDisposable
                     svs.Add(new SerializedValueRecord(sGuid, fName, val, goPath, fileId, line));
                 }
 
+                int srcPrefabCount = reader.ReadInt32();
+                if (!TryValidateCount(srcPrefabCount, fs.Length - fs.Position)) return false;
+                var srcPrefabs = new List<string>(srcPrefabCount);
+                for (int p = 0; p < srcPrefabCount; p++)
+                {
+                    srcPrefabs.Add(reader.ReadString());
+                }
+
+                int corrCount = reader.ReadInt32();
+                if (!TryValidateCount(corrCount, fs.Length - fs.Position)) return false;
+                var corrSources = new List<CorrespondingSourceRecord>(corrCount);
+                for (int c = 0; c < corrCount; c++)
+                {
+                    string fid = reader.ReadString();
+                    string sGuid = reader.ReadString();
+                    string sFileId = reader.ReadString();
+                    corrSources.Add(new CorrespondingSourceRecord(fid, sGuid, sFileId));
+                }
+
                 assets[assetPath] = new CachedAssetEntry(
                     assetPath,
                     ticks,
                     len,
-                    new AssetDocumentIndex(assetPath, assetType, assetGuid, comps, cbs, svs));
+                    new AssetDocumentIndex(assetPath, assetType, assetGuid, comps, cbs, svs, srcPrefabs, corrSources));
             }
 
             metasOut = metas;

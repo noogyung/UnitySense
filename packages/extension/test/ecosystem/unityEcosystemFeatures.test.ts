@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as vscode from 'vscode';
 import { UnityAsmdefProvider } from '../../src/asmdef/unityAsmdefProvider.ts';
+import { WorkspaceFileIndex } from '../../src/core/workspaceFileIndex.ts';
 import {
   generateUnityLaunchConfig,
   openAssetInUnityEditor,
@@ -15,6 +16,10 @@ import {
   UnityUssCompletionProvider,
   UnityUxmlDefinitionProvider,
 } from '../../src/uitoolkit/unityUiToolkitProvider.ts';
+import {
+  parseEditorBuildSettingsYaml,
+  ProjectSettingsWatcher,
+} from '../../src/watchers/projectSettingsWatcher.ts';
 
 const tempDirs: string[] = [];
 
@@ -596,5 +601,87 @@ describe('Unity Ecosystem Features (Asmdef, UI Toolkit, Editor Integration)', ()
     expect((myBtn?.range as vscode.Range).start.character).toBe(1);
     expect((myBtn?.range as vscode.Range).end.character).toBe(9);
     expect(myBtn?.sortText?.startsWith('0_')).toBe(true);
+  });
+
+  it('evicts parent/child entries on exact path-separator boundary in WorkspaceFileIndex.invalidate', () => {
+    const root = createTempProject();
+    const assetsDir = path.join(root, 'Assets');
+    const scriptsDir = path.join(assetsDir, 'Scripts');
+    const siblingDir = path.join(root, 'Assets2');
+    fs.mkdirSync(scriptsDir, { recursive: true });
+    fs.mkdirSync(siblingDir, { recursive: true });
+    fs.writeFileSync(path.join(scriptsDir, 'A.cs'), 'class A {}', 'utf8');
+    fs.writeFileSync(path.join(siblingDir, 'B.cs'), 'class B {}', 'utf8');
+
+    const index = new WorkspaceFileIndex({ ttlMs: 60_000 });
+    expect(index.getFiles(assetsDir, ['.cs']).length).toBe(1);
+    expect(index.getFiles(scriptsDir, ['.cs']).length).toBe(1);
+    expect(index.getFiles(siblingDir, ['.cs']).length).toBe(1);
+
+    // Modify files on disk without changing TTL; invalidate(scriptsDir) must evict scriptsDir AND parent assetsDir,
+    // while keeping siblingDir cached.
+    fs.writeFileSync(path.join(scriptsDir, 'C.cs'), 'class C {}', 'utf8');
+    fs.writeFileSync(path.join(siblingDir, 'D.cs'), 'class D {}', 'utf8');
+
+    index.invalidate(scriptsDir);
+    expect(index.getFiles(scriptsDir, ['.cs']).length).toBe(2);
+    expect(index.getFiles(assetsDir, ['.cs']).length).toBe(2);
+    // Sibling Assets2 was NOT invalidated, so it still returns cached 1 file
+    expect(index.getFiles(siblingDir, ['.cs']).length).toBe(1);
+  });
+
+  it('indexes Resources/*.controller, exits m_Scenes on top-level keys, and rebuilds on updateContext', async () => {
+    const root1 = createTempProject();
+    const resDir = path.join(root1, 'Assets', 'Resources', 'Anim');
+    fs.mkdirSync(resDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(resDir, 'Hero.controller'),
+      '--- !u!91 &9100000\nAnimatorController:\n  m_Name: Hero\n',
+      'utf8',
+    );
+    fs.mkdirSync(path.join(root1, 'ProjectSettings'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root1, 'ProjectSettings', 'TagManager.asset'),
+      'tags:\n  - Boss\n',
+      'utf8',
+    );
+
+    const buildYaml = [
+      'EditorBuildSettings:',
+      '  m_Scenes:',
+      '  - enabled: 1',
+      '    path: Assets/Scenes/Main.unity',
+      '    guid: 11112222333344445555666677778888',
+      '  m_OtherSection:',
+      '  - enabled: 1',
+      '    path: Assets/Scenes/NotAScene.unity',
+    ].join('\n');
+    const scenes = parseEditorBuildSettingsYaml(buildYaml);
+    expect(scenes.length).toBe(1);
+    expect(scenes[0].name).toBe('Main');
+
+    const ctx1 = {
+      projectRoot: root1,
+      editorVersion: '6000.0.0f1',
+      editorInstallPath: null,
+      cgIncludesPath: null,
+      builtInPackagesPath: null,
+      manifestPath: path.join(root1, 'Packages', 'manifest.json'),
+      packagesLockPath: null,
+      cacheDir: path.join(root1, 'Library', 'UnityBrainCache'),
+    };
+    const watcher = new ProjectSettingsWatcher(ctx1, { enableWatchers: false });
+    await watcher.start();
+    expect(watcher.getResourcePaths()).toContain('Anim/Hero');
+    expect(watcher.getCache().tags).toContain('Boss');
+
+    // Switch context to a fresh project without Boss tag or Hero.controller
+    const root2 = createTempProject();
+    const ctx2 = { ...ctx1, projectRoot: root2, manifestPath: path.join(root2, 'Packages', 'manifest.json') };
+    watcher.updateContext(ctx2);
+    // Immediately cleared before async rebuild completes
+    expect(watcher.getResourcePaths()).toEqual([]);
+    expect(watcher.getCache().tags).not.toContain('Boss');
+    watcher.dispose();
   });
 });

@@ -589,4 +589,207 @@ describe('UnityAssetUsageCodeLensProvider', () => {
       globalThis.clearTimeout = origClearTimeout;
     }
   });
+
+  it('refreshes UnityAssetUsageCodeLensProvider when index/ready notification arrives', async () => {
+    const root = createTempProject();
+    const { clientReadable, clientWritable, serverReadable, serverWritable } =
+      UnityDaemonClient.createPassThroughPair();
+
+    const serverConn = createMessageConnection(
+      new StreamMessageReader(serverReadable),
+      new StreamMessageWriter(serverWritable),
+    );
+    serverConn.onRequest('index/status', () => ({
+      state: 'ready',
+      indexedAssets: 5,
+      indexedMetas: 5,
+      lastBuildMs: 12,
+    }));
+    serverConn.listen();
+
+    let provider: UnityAssetUsageCodeLensProvider | undefined;
+    const daemonClient = new UnityDaemonClient({
+      projectRoot: root,
+      extensionPath: root,
+      transportFactory: () =>
+        UnityDaemonClient.createConnectionTransport(clientReadable, clientWritable),
+      onIndexReady: () => {
+        provider?.refresh();
+      },
+    });
+    provider = new UnityAssetUsageCodeLensProvider(root, daemonClient);
+
+    let refreshCount = 0;
+    const sub = provider.onDidChangeCodeLenses(() => {
+      refreshCount++;
+    });
+
+    try {
+      await daemonClient.getStatus();
+      await serverConn.sendNotification('index/ready', { state: 'ready', indexedAssets: 5 });
+      for (let i = 0; i < 10 && refreshCount === 0; i++) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(refreshCount).toBe(1);
+    } finally {
+      sub.dispose();
+      provider.dispose();
+      daemonClient.dispose();
+      serverConn.dispose();
+    }
+  });
+
+  it('falls back to usage/findByMethod only on JSON-RPC -32601 and rethrows other errors', async () => {
+    const root = createTempProject();
+
+    let fallbackCalls = 0;
+    const legacyClient = new UnityDaemonClient({
+      projectRoot: root,
+      extensionPath: root,
+      transportFactory: () => ({
+        sendRequest: async <T>(method: string, params?: unknown) => {
+          if (method === 'usage/findByMethods') {
+            const err = new Error('Method not found') as Error & { code?: number };
+            err.code = -32601;
+            throw err;
+          }
+          if (method === 'usage/findByMethod') {
+            fallbackCalls++;
+            const p = params as { methodName: string };
+            return {
+              locations: [
+                {
+                  assetPath: 'Assets/Scenes/Main.unity',
+                  assetType: 'scene',
+                  assetGuid: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                  gameObjectPath: 'Btn',
+                  fileId: '1',
+                  line: 10,
+                  usageKind: 'unityEventCallback',
+                  methodName: p.methodName,
+                },
+              ],
+            } as T;
+          }
+          return {} as T;
+        },
+        dispose: () => {},
+      }),
+    });
+
+    const fallbackResult = await legacyClient.findByMethods(
+      '1234567890abcdef1234567890abcdef',
+      'PlayerController',
+      ['OnA', 'OnB'],
+    );
+    expect(fallbackCalls).toBe(2);
+    expect(fallbackResult.OnA.length).toBe(1);
+    expect(fallbackResult.OnB.length).toBe(1);
+    legacyClient.dispose();
+
+    let non32601FallbackCalls = 0;
+    const failingClient = new UnityDaemonClient({
+      projectRoot: root,
+      extensionPath: root,
+      transportFactory: () => ({
+        sendRequest: async <T>(method: string) => {
+          if (method === 'usage/findByMethods') {
+            const err = new Error('Internal daemon error') as Error & { code?: number };
+            err.code = -32603;
+            throw err;
+          }
+          if (method === 'usage/findByMethod') {
+            non32601FallbackCalls++;
+          }
+          return {} as T;
+        },
+        dispose: () => {},
+      }),
+    });
+
+    await expect(
+      failingClient.findByMethods('1234567890abcdef1234567890abcdef', 'PlayerController', ['OnA']),
+    ).rejects.toThrow(/Internal daemon error/);
+    expect(non32601FallbackCalls).toBe(0);
+    failingClient.dispose();
+  });
+
+  it('parses generic methods, partial methods, multi-arg generic fields, multiline attributes, Allman auto-properties, and queries per-class className', async () => {
+    const src = [
+      'using UnityEngine;',
+      'using System.Collections.Generic;',
+      '',
+      'public class PrimaryActor : MonoBehaviour',
+      '{',
+      '    [Header(',
+      '        "Movement"',
+      '    )]',
+      '    [SerializeField]',
+      '    private Dictionary<string, int> scoreByTag;',
+      '',
+      '    [field: SerializeField]',
+      '    public float JumpForce',
+      '    {',
+      '        get;',
+      '        private set;',
+      '    }',
+      '',
+      '    public void Execute<T>() {}',
+      '    partial void OnStateChanged();',
+      '    public Dictionary<string, int> GetScores() => scoreByTag;',
+      '}',
+      '',
+      'public class SecondaryActor : MonoBehaviour',
+      '{',
+      '    public void OnSecondaryClicked() {}',
+      '}',
+    ].join('\n');
+
+    const decls = parseCSharpDeclarations(src);
+    expect(decls.classes.map((c) => c.className)).toEqual(['PrimaryActor', 'SecondaryActor']);
+    expect(decls.serializedFields).toEqual([
+      { fieldName: 'scoreByTag', line: 9, className: 'PrimaryActor' },
+      { fieldName: 'JumpForce', line: 12, className: 'PrimaryActor' },
+    ]);
+    expect(decls.methods).toEqual([
+      { methodName: 'Execute', line: 18, className: 'PrimaryActor' },
+      { methodName: 'OnStateChanged', line: 19, className: 'PrimaryActor' },
+      { methodName: 'GetScores', line: 20, className: 'PrimaryActor' },
+      { methodName: 'OnSecondaryClicked', line: 25, className: 'SecondaryActor' },
+    ]);
+
+    const root = createTempProject();
+    const csPath = path.join(root, 'Assets', 'Scripts', 'MultiClassActor.cs');
+    fs.writeFileSync(csPath, src, 'utf8');
+    fs.writeFileSync(`${csPath}.meta`, 'guid: 77777777777777777777777777777777\n', 'utf8');
+
+    const queriedClasses: Array<{ className: string; methodNames: string[] }> = [];
+    const daemonClient = new UnityDaemonClient({
+      projectRoot: root,
+      extensionPath: root,
+      transportFactory: () => ({
+        sendRequest: async <T>(method: string, params?: unknown) => {
+          if (method === 'usage/findByMethods') {
+            const p = params as { className: string; methodNames: string[] };
+            queriedClasses.push({ className: p.className, methodNames: p.methodNames });
+            return { locationsByMethod: {} } as T;
+          }
+          return { locations: [] } as T;
+        },
+        dispose: () => {},
+      }),
+    });
+
+    const provider = new UnityAssetUsageCodeLensProvider(root, daemonClient);
+    const doc = vscode.__mock.createTextDocument(vscode.Uri.file(csPath), src, 'csharp');
+    await provider.provideCodeLenses(doc, new vscode.CancellationTokenSource().token);
+
+    expect(queriedClasses).toEqual([
+      { className: 'PrimaryActor', methodNames: ['Execute', 'OnStateChanged', 'GetScores'] },
+      { className: 'SecondaryActor', methodNames: ['OnSecondaryClicked'] },
+    ]);
+
+    provider.dispose();
+    daemonClient.dispose();
+  });
 });

@@ -26,7 +26,13 @@ import { openAssetInUnityEditor } from '../editor/unityEditorIntegration.ts';
 
 export interface DaemonClientTransport {
   sendRequest<T = unknown>(method: string, params?: unknown): Promise<T>;
+  onNotification?(method: string, handler: (params: unknown) => void): vscode.Disposable | void;
   dispose(): void;
+}
+
+export interface DaemonIndexReadyEvent {
+  state?: string;
+  indexedAssets?: number;
 }
 
 export interface UnityDaemonClientOptions {
@@ -34,6 +40,7 @@ export interface UnityDaemonClientOptions {
   extensionPath: string;
   cacheDir?: string;
   transportFactory?: () => DaemonClientTransport;
+  onIndexReady?: (event: DaemonIndexReadyEvent) => void;
 }
 
 export interface CSharpCodeDeclarations {
@@ -54,23 +61,30 @@ const DAEMON_RETRY_COOLDOWN_MS = 5_000;
 const DAEMON_MAX_STDERR_BYTES = 8192;
 
 function resolveDotnetExecutable(): string {
-  const candidates =
-    process.platform === 'win32'
-      ? [
-          path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'dotnet', 'dotnet.exe'),
-          path.join(os.homedir(), '.dotnet', 'dotnet.exe'),
-        ]
-      : process.platform === 'darwin'
-        ? [
-            '/usr/local/share/dotnet/dotnet',
-            '/opt/homebrew/bin/dotnet',
-            path.join(os.homedir(), '.dotnet', 'dotnet'),
-          ]
-        : [
-            '/usr/bin/dotnet',
-            '/usr/share/dotnet/dotnet',
-            path.join(os.homedir(), '.dotnet', 'dotnet'),
-          ];
+  const exeName = process.platform === 'win32' ? 'dotnet.exe' : 'dotnet';
+  const dotnetRoot = process.env.DOTNET_ROOT?.trim();
+  const candidates: string[] = [];
+  if (dotnetRoot) {
+    candidates.push(path.join(dotnetRoot, exeName));
+  }
+  if (process.platform === 'win32') {
+    candidates.push(
+      path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'dotnet', 'dotnet.exe'),
+      path.join(os.homedir(), '.dotnet', 'dotnet.exe'),
+    );
+  } else if (process.platform === 'darwin') {
+    candidates.push(
+      '/usr/local/share/dotnet/dotnet',
+      '/opt/homebrew/bin/dotnet',
+      path.join(os.homedir(), '.dotnet', 'dotnet'),
+    );
+  } else {
+    candidates.push(
+      '/usr/bin/dotnet',
+      '/usr/share/dotnet/dotnet',
+      path.join(os.homedir(), '.dotnet', 'dotnet'),
+    );
+  }
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) {
       return candidate;
@@ -79,11 +93,19 @@ function resolveDotnetExecutable(): string {
   return 'dotnet';
 }
 
+function isMethodNotFoundError(err: unknown): boolean {
+  if (err && typeof err === 'object' && 'code' in err) {
+    return (err as { code?: unknown }).code === -32601;
+  }
+  return false;
+}
+
 export class UnityDaemonClient implements vscode.Disposable {
   private readonly projectRoot: string;
   private readonly extensionPath: string;
   private readonly cacheDir: string;
   private readonly transportFactory?: () => DaemonClientTransport;
+  private readonly onIndexReady?: (event: DaemonIndexReadyEvent) => void;
 
   private transport: DaemonClientTransport | null = null;
   private childProcess: ChildProcess | null = null;
@@ -93,6 +115,7 @@ export class UnityDaemonClient implements vscode.Disposable {
   private disposed = false;
   private lastFailureAt = 0;
   private consecutiveFailures = 0;
+  private consecutiveTimeouts = 0;
   private stderrChunks: string[] = [];
   private stderrBytes = 0;
 
@@ -103,6 +126,7 @@ export class UnityDaemonClient implements vscode.Disposable {
       options.cacheDir ?? path.join(this.projectRoot, 'Library', 'UnityBrainCache'),
     );
     this.transportFactory = options.transportFactory;
+    this.onIndexReady = options.onIndexReady;
   }
 
   public async start(bypassCooldown = false): Promise<void> {
@@ -143,6 +167,15 @@ export class UnityDaemonClient implements vscode.Disposable {
   private async doStart(): Promise<void> {
     if (this.transportFactory) {
       this.transport = this.transportFactory();
+      if (this.onIndexReady && typeof this.transport.onNotification === 'function') {
+        this.transport.onNotification('index/ready', (params: unknown) => {
+          if (!this.disposed) {
+            this.onIndexReady?.(
+              (params && typeof params === 'object' ? params : {}) as DaemonIndexReadyEvent,
+            );
+          }
+        });
+      }
       return;
     }
 
@@ -198,6 +231,15 @@ export class UnityDaemonClient implements vscode.Disposable {
       conn.onClose(() => {
         if (this.connection === conn) {
           this.resetConnectionState(false);
+        }
+      });
+    }
+    if (this.onIndexReady && typeof conn.onNotification === 'function') {
+      conn.onNotification('index/ready', (params: unknown) => {
+        if (!this.disposed) {
+          this.onIndexReady?.(
+            (params && typeof params === 'object' ? params : {}) as DaemonIndexReadyEvent,
+          );
         }
       });
     }
@@ -270,6 +312,7 @@ export class UnityDaemonClient implements vscode.Disposable {
       this.lastFailureAt = Date.now();
       this.consecutiveFailures++;
     }
+    this.consecutiveTimeouts = 0;
     const activeTransport = this.transport;
     this.transport = null;
     const activeConn = this.connection;
@@ -283,6 +326,7 @@ export class UnityDaemonClient implements vscode.Disposable {
       } catch {
         // Ignore transport teardown errors
       }
+      return;
     }
     if (activeConn) {
       try {
@@ -372,6 +416,8 @@ export class UnityDaemonClient implements vscode.Disposable {
     const candidates = [
       path.join(this.extensionPath, '..', 'unity-daemon', 'bin', 'Release', 'net10.0', 'UnityBrain.Daemon.dll'),
       path.join(this.extensionPath, '..', 'unity-daemon', 'bin', 'Debug', 'net10.0', 'UnityBrain.Daemon.dll'),
+      path.join(this.extensionPath, '..', 'unity-daemon', 'bin', 'Release', 'net8.0', 'UnityBrain.Daemon.dll'),
+      path.join(this.extensionPath, '..', 'unity-daemon', 'bin', 'Debug', 'net8.0', 'UnityBrain.Daemon.dll'),
     ];
     for (const candidate of candidates) {
       if (fs.existsSync(candidate)) {
@@ -396,6 +442,7 @@ export class UnityDaemonClient implements vscode.Disposable {
       method === 'index/rebuild' ? DAEMON_REBUILD_TIMEOUT_MS : DAEMON_REQUEST_TIMEOUT_MS;
 
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
     const requestPromise = activeTransport.sendRequest<T>(method, params);
     // Prevent unhandled rejection if timeout wins the race and the underlying connection disposes later
     void Promise.resolve(requestPromise).catch(() => {});
@@ -405,12 +452,7 @@ export class UnityDaemonClient implements vscode.Disposable {
         requestPromise,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
-            if (method === 'index/rebuild' && this.childProcess) {
-              this.resetConnectionState(!this.disposed);
-            } else if (!this.disposed) {
-              this.lastFailureAt = Date.now();
-              this.consecutiveFailures++;
-            }
+            timedOut = true;
             const stderrTail = this.stderrChunks.join('').trim();
             const suffix = stderrTail ? ` [stderr: ${stderrTail.slice(-300)}]` : '';
             reject(
@@ -423,11 +465,20 @@ export class UnityDaemonClient implements vscode.Disposable {
       ]);
       this.lastFailureAt = 0;
       this.consecutiveFailures = 0;
+      this.consecutiveTimeouts = 0;
       return result;
     } catch (err) {
       if (!this.disposed) {
         this.lastFailureAt = Date.now();
         this.consecutiveFailures++;
+        if (timedOut) {
+          this.consecutiveTimeouts++;
+          if (method === 'index/rebuild' || this.consecutiveTimeouts >= 3) {
+            this.resetConnectionState(false);
+          }
+        } else {
+          this.consecutiveTimeouts = 0;
+        }
       }
       throw err;
     } finally {
@@ -484,7 +535,10 @@ export class UnityDaemonClient implements vscode.Disposable {
       if (res && typeof res.locationsByMethod === 'object' && res.locationsByMethod !== null) {
         return res.locationsByMethod;
       }
-    } catch {
+    } catch (err) {
+      if (!isMethodNotFoundError(err)) {
+        throw err;
+      }
       // Fallback for legacy mock transports that only implement usage/findByMethod
     }
     const entries = await Promise.all(
@@ -522,6 +576,8 @@ export class UnityDaemonClient implements vscode.Disposable {
     conn.listen();
     return {
       sendRequest: <T>(method: string, params?: unknown) => conn.sendRequest<T>(method, params),
+      onNotification: (method: string, handler: (params: unknown) => void) =>
+        conn.onNotification(method, handler),
       dispose: () => conn.dispose(),
     };
   }
@@ -560,50 +616,78 @@ export async function readMetaGuid(assetFilePath: string): Promise<string | null
   }
 }
 
-function stripLeadingAttributes(trimmedLine: string): {
+const SERIALIZE_FIELD_ATTR_REGEX = /\b(?:field\s*:\s*)?(?:UnityEngine\.)?SerializeField\b/;
+const CSHARP_TYPE_PATTERN =
+  '[A-Za-z_][A-Za-z0-9_.?\\[\\]]*(?:\\s*<[^<>]*(?:<[^<>]*>[^<>]*)*>)?(?:\\[\\]|\\?)*';
+const CSHARP_METHOD_REGEX = new RegExp(
+  `^(?:(?:public|private|protected|internal|virtual|override|async|static|sealed|new|unsafe|extern|partial)\\s+)*(${CSHARP_TYPE_PATTERN})\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s*<[^<>]+>)?\\s*\\(`,
+);
+const CSHARP_FIELD_REGEX = new RegExp(
+  `^(?:(?:public|private|protected|internal|readonly|volatile|new)\\s+)*(${CSHARP_TYPE_PATTERN})\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?:=|;)`,
+);
+const CSHARP_AUTOPROP_REGEX = new RegExp(
+  `^(?:(?:public|private|protected|internal|virtual|override|new)\\s+)*${CSHARP_TYPE_PATTERN}\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\{\\s*get\\b`,
+);
+const CSHARP_ALLMAN_AUTOPROP_HEADER_REGEX = new RegExp(
+  `^(?:(?:public|private|protected|internal|virtual|override|new)\\s+)*(${CSHARP_TYPE_PATTERN})\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(\\{)?$`,
+);
+
+function consumeAttributesOnLine(
+  trimmedLine: string,
+  initialBracketDepth: number,
+): {
   rest: string;
   hasSerializeField: boolean;
+  bracketDepth: number;
 } {
   let i = 0;
+  let depth = initialBracketDepth;
   let hasSerializeField = false;
-  while (i < trimmedLine.length && trimmedLine[i] === '[') {
-    let depth = 0;
-    let inStr: string | null = null;
-    const start = i;
-    while (i < trimmedLine.length) {
+  let attrStart = depth > 0 ? 0 : -1;
+
+  while (i < trimmedLine.length) {
+    if (depth === 0) {
+      while (i < trimmedLine.length && /\s/.test(trimmedLine[i])) i++;
+      if (i >= trimmedLine.length || trimmedLine[i] !== '[') {
+        break;
+      }
+      attrStart = i;
+      depth = 1;
+      i++;
+    } else {
       const ch = trimmedLine[i];
-      if (inStr) {
-        if (ch === '\\') {
-          i += 2;
-          continue;
-        }
-        if (ch === inStr) inStr = null;
-      } else {
-        if (ch === '"' || ch === "'") inStr = ch;
-        else if (ch === '[') depth++;
-        else if (ch === ']') {
-          depth--;
-          if (depth === 0) {
-            i++;
-            break;
+      if (ch === '[') {
+        depth++;
+      } else if (ch === ']') {
+        depth--;
+        if (depth === 0) {
+          const attrSegment = trimmedLine.slice(attrStart, i + 1);
+          if (SERIALIZE_FIELD_ATTR_REGEX.test(attrSegment)) {
+            hasSerializeField = true;
           }
+          attrStart = -1;
         }
       }
       i++;
     }
-    if (depth !== 0) {
-      i = start;
-      break;
-    }
-    const attrSegment = trimmedLine.slice(start, i);
-    if (/\b(?:field\s*:\s*)?(?:UnityEngine\.)?SerializeField\b/.test(attrSegment)) {
+  }
+
+  if (depth > 0 && attrStart >= 0) {
+    const partialAttr = trimmedLine.slice(attrStart);
+    if (SERIALIZE_FIELD_ATTR_REGEX.test(partialAttr)) {
       hasSerializeField = true;
     }
-    while (i < trimmedLine.length && /\s/.test(trimmedLine[i])) i++;
+    return {
+      rest: '',
+      hasSerializeField,
+      bracketDepth: depth,
+    };
   }
+
   return {
     rest: trimmedLine.slice(i).trim(),
     hasSerializeField,
+    bracketDepth: 0,
   };
 }
 
@@ -614,6 +698,13 @@ export function parseCSharpDeclarations(sourceText: string): CSharpCodeDeclarati
 
   const lines = maskCSharpCommentsAndStrings(sourceText).split(/\r?\n/);
   let pendingSerializeField = false;
+  let attrBracketDepth = 0;
+  let pendingAutoProp: {
+    fieldName: string;
+    line: number;
+    className: string;
+    openedBrace: boolean;
+  } | null = null;
   let braceDepth = 0;
   let pendingClass: { className: string; memberBraceDepth: number } | null = null;
   const classStack: Array<{ className: string; memberBraceDepth: number }> = [];
@@ -628,12 +719,50 @@ export function parseCSharpDeclarations(sourceText: string): CSharpCodeDeclarati
       continue;
     }
 
-    const { rest, hasSerializeField } = stripLeadingAttributes(trimmed);
+    const { rest, hasSerializeField, bracketDepth: nextAttrDepth } = consumeAttributesOnLine(
+      trimmed,
+      attrBracketDepth,
+    );
+    attrBracketDepth = nextAttrDepth;
     if (hasSerializeField) {
       pendingSerializeField = true;
     }
 
-    if (rest.length > 0) {
+    if (attrBracketDepth > 0) {
+      continue;
+    }
+
+    let handledAutoProp = false;
+    if (pendingAutoProp && rest.length > 0) {
+      if (!pendingAutoProp.openedBrace) {
+        if (/^\{\s*get\b/.test(rest)) {
+          serializedFields.push({
+            fieldName: pendingAutoProp.fieldName,
+            line: pendingAutoProp.line,
+            className: pendingAutoProp.className,
+          });
+          pendingAutoProp = null;
+          handledAutoProp = true;
+        } else if (rest === '{') {
+          pendingAutoProp.openedBrace = true;
+          handledAutoProp = true;
+        } else {
+          pendingAutoProp = null;
+        }
+      } else {
+        if (/^get\b/.test(rest)) {
+          serializedFields.push({
+            fieldName: pendingAutoProp.fieldName,
+            line: pendingAutoProp.line,
+            className: pendingAutoProp.className,
+          });
+          handledAutoProp = true;
+        }
+        pendingAutoProp = null;
+      }
+    }
+
+    if (!handledAutoProp && rest.length > 0) {
       const classMatch = /^(?:public|internal|private|protected|abstract|sealed|static|partial|\s)*\bclass\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(
         rest,
       );
@@ -643,10 +772,7 @@ export function parseCSharpDeclarations(sourceText: string): CSharpCodeDeclarati
         pendingSerializeField = false;
         pendingClass = { className: classMatch[1], memberBraceDepth: -1 };
       } else if (currentClass && braceDepth === currentClass.memberBraceDepth) {
-        const methodMatch =
-          /^(?:(?:public|private|protected|internal|virtual|override|async|static|sealed|new|unsafe|extern)\s+)*([A-Za-z_][A-Za-z0-9_<>.?[\]]*)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(
-            rest,
-          );
+        const methodMatch = CSHARP_METHOD_REGEX.exec(rest);
         if (
           methodMatch &&
           !nonMethodKeywords.has(methodMatch[1]) &&
@@ -657,15 +783,14 @@ export function parseCSharpDeclarations(sourceText: string): CSharpCodeDeclarati
         } else {
           const isPublicField =
             /\bpublic\b/.test(rest) && !/\b(?:static|const|readonly)\b/.test(rest);
-          const fieldMatch =
-            /^(?:(?:public|private|protected|internal|readonly|volatile|new)\s+)*([A-Za-z_][A-Za-z0-9_<>\[\].,?]*)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|;)/.exec(
-              rest,
-            );
+          const fieldMatch = CSHARP_FIELD_REGEX.exec(rest);
           const autoPropMatch = pendingSerializeField
-            ? /^(?:(?:public|private|protected|internal|virtual|override|new)\s+)*[A-Za-z0-9_<>\[\].,?\s]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{\s*get\b/.exec(
-                rest,
-              )
+            ? CSHARP_AUTOPROP_REGEX.exec(rest)
             : null;
+          const allmanPropMatch =
+            pendingSerializeField && !rest.includes('(') && !rest.includes('=') && !rest.includes(';')
+              ? CSHARP_ALLMAN_AUTOPROP_HEADER_REGEX.exec(rest)
+              : null;
           if (
             fieldMatch &&
             !nonMethodKeywords.has(fieldMatch[1]) &&
@@ -685,6 +810,18 @@ export function parseCSharpDeclarations(sourceText: string): CSharpCodeDeclarati
               line: i,
               className: currentClass.className,
             });
+            pendingSerializeField = false;
+          } else if (
+            allmanPropMatch &&
+            !nonMethodKeywords.has(allmanPropMatch[1]) &&
+            !nonMethodKeywords.has(allmanPropMatch[2])
+          ) {
+            pendingAutoProp = {
+              fieldName: allmanPropMatch[2],
+              line: i,
+              className: currentClass.className,
+              openedBrace: Boolean(allmanPropMatch[3]),
+            };
             pendingSerializeField = false;
           } else {
             pendingSerializeField = false;
@@ -891,19 +1028,35 @@ export class UnityAssetUsageCodeLensProvider implements vscode.CodeLensProvider,
       }
     }
 
-    // 3. Method-level UnityEvent callback CodeLenses (single batched RPC)
+    // 3. Method-level UnityEvent callback CodeLenses (batched RPC per class)
     const candidateMethods = decls.methods.slice(0, 40);
-    const locationsByMethod = await this.daemonClient
-      .findByMethods(
-        scriptGuid,
-        primaryClass,
-        candidateMethods.map((m) => m.methodName),
-      )
-      .catch(() => ({} as Record<string, AssetUsageLocation[]>));
-    const methodResults = candidateMethods.map((m) => ({
-      method: m,
-      locations: locationsByMethod[m.methodName] ?? [],
-    }));
+    const methodsByClass = new Map<string, typeof candidateMethods>();
+    for (const m of candidateMethods) {
+      const clsName = m.className ?? primaryClass;
+      const group = methodsByClass.get(clsName) ?? [];
+      group.push(m);
+      methodsByClass.set(clsName, group);
+    }
+    const locationsByClass = new Map<string, Record<string, AssetUsageLocation[]>>();
+    await Promise.all(
+      Array.from(methodsByClass.entries()).map(async ([clsName, group]) => {
+        const res = await this.daemonClient
+          .findByMethods(
+            scriptGuid,
+            clsName,
+            group.map((m) => m.methodName),
+          )
+          .catch(() => ({} as Record<string, AssetUsageLocation[]>));
+        locationsByClass.set(clsName, res);
+      }),
+    );
+    const methodResults = candidateMethods.map((m) => {
+      const clsName = m.className ?? primaryClass;
+      return {
+        method: m,
+        locations: locationsByClass.get(clsName)?.[m.methodName] ?? [],
+      };
+    });
 
     if (token.isCancellationRequested) {
       return [];

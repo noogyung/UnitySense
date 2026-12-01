@@ -36,14 +36,18 @@ export function registerAssetFeature(options: {
   } = options;
 
   const disposables: vscode.Disposable[] = [];
+  let assetUsageCodeLensProvider: UnityAssetUsageCodeLensProvider | undefined;
   const daemonClient = new UnityDaemonClient({
     projectRoot,
     extensionPath,
     cacheDir,
     transportFactory: daemonTransportFactory,
+    onIndexReady: () => {
+      assetUsageCodeLensProvider?.refresh();
+    },
   });
 
-  const assetUsageCodeLensProvider = new UnityAssetUsageCodeLensProvider(
+  assetUsageCodeLensProvider = new UnityAssetUsageCodeLensProvider(
     projectRoot,
     daemonClient,
     eventCompletionProvider,

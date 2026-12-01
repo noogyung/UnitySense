@@ -367,4 +367,38 @@ PrefabInstance:
         AssertEx.True(idx.ComponentUsages.Any(c => c.UsageKind == "serializedReference" && c.ScriptGuid == "cccccccccccccccccccccccccccccccc"));
         AssertEx.True(!idx.ComponentUsages.Any(c => c.ScriptGuid == "99999999999999999999999999999999"));
     }
+
+    [Fact]
+    public void ExtractsGuidReferencesInsideYamlSequenceItemsAsSerializedReferences()
+    {
+        const string yaml = @"%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &100
+GameObject:
+  m_Name: InventoryHolder
+--- !u!114 &400
+MonoBehaviour:
+  m_GameObject: {fileID: 100}
+  m_Script: {fileID: 11500000, guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, type: 3}
+  directAssets:
+  - {fileID: 11400000, guid: 11111111111111111111111111111111, type: 2}
+  - {fileID: 11400000, guid: 22222222222222222222222222222222, type: 2}
+  entries:
+  - targetAsset: {fileID: 11400000, guid: 33333333333333333333333333333333, type: 2}
+    weight: 1
+  -
+    nestedAsset: {fileID: 11400000, guid: 44444444444444444444444444444444, type: 2}
+    weight: 2
+";
+        var idx = UnityYamlStreamParser.ParseText(yaml, "Assets/Prefabs/Inventory.prefab", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
+
+        var comp = idx.ComponentUsages.First(c => c.UsageKind == "component");
+        AssertEx.Equal("[2 items]", comp.SerializedValues["directAssets"]);
+        AssertEx.Equal("[2 items]", comp.SerializedValues["entries"]);
+
+        AssertEx.True(idx.ComponentUsages.Any(c => c.UsageKind == "serializedReference" && c.ScriptGuid == "11111111111111111111111111111111"));
+        AssertEx.True(idx.ComponentUsages.Any(c => c.UsageKind == "serializedReference" && c.ScriptGuid == "22222222222222222222222222222222"));
+        AssertEx.True(idx.ComponentUsages.Any(c => c.UsageKind == "serializedReference" && c.ScriptGuid == "33333333333333333333333333333333"));
+        AssertEx.True(idx.ComponentUsages.Any(c => c.UsageKind == "serializedReference" && c.ScriptGuid == "44444444444444444444444444444444"));
+    }
 }

@@ -30,13 +30,20 @@ public sealed record SerializedValueRecord(
     string FileId,
     int Line);
 
+public sealed record CorrespondingSourceRecord(
+    string FileId,
+    string SourceGuid,
+    string SourceFileId);
+
 public sealed record AssetDocumentIndex(
     string AssetPath,
     string AssetType,
     string AssetGuid,
     List<ComponentUsageRecord> ComponentUsages,
     List<EventCallbackRecord> EventCallbacks,
-    List<SerializedValueRecord> SerializedValues);
+    List<SerializedValueRecord> SerializedValues,
+    List<string>? SourcePrefabGuids = null,
+    List<CorrespondingSourceRecord>? CorrespondingSources = null);
 
 public static class UnityYamlStreamParser
 {
@@ -289,12 +296,23 @@ public static class UnityYamlStreamParser
         var componentUsages = new List<ComponentUsageRecord>();
         var eventCallbacks = new List<EventCallbackRecord>();
         var serializedValues = new List<SerializedValueRecord>();
+        var sourcePrefabGuids = new List<string>();
+        var correspondingSources = new List<CorrespondingSourceRecord>();
 
         string fallbackAssetName = Path.GetFileNameWithoutExtension(normalizedAssetPath);
 
         foreach (var mb in monoBehaviourList)
         {
             string goPath = ResolveGameObjectPath(mb.GameObjectId, mb.AssetName, fallbackAssetName, goPathCache);
+
+            if (!string.IsNullOrEmpty(mb.CorrespondingSourceGuid) &&
+                !string.IsNullOrEmpty(mb.CorrespondingSourceFileId))
+            {
+                correspondingSources.Add(new CorrespondingSourceRecord(
+                    mb.FileId,
+                    mb.CorrespondingSourceGuid,
+                    mb.CorrespondingSourceFileId));
+            }
 
             if (!string.IsNullOrEmpty(mb.ScriptGuid))
             {
@@ -332,6 +350,22 @@ public static class UnityYamlStreamParser
                 }
             }
 
+            foreach (var seqRef in mb.SequenceGuidReferences)
+            {
+                if (TryExtractFieldFromFlowMap(seqRef.Value.AsSpan(), "guid", out var refGuid) &&
+                    !string.IsNullOrEmpty(refGuid) &&
+                    !string.Equals(refGuid, "00000000000000000000000000000000", StringComparison.Ordinal))
+                {
+                    componentUsages.Add(new ComponentUsageRecord(
+                        refGuid.ToLowerInvariant(),
+                        goPath,
+                        mb.FileId,
+                        seqRef.Line,
+                        "serializedReference",
+                        new Dictionary<string, string> { [seqRef.Name] = seqRef.Value }));
+                }
+            }
+
             foreach (var cb in mb.PendingCallbacks)
             {
                 if (string.IsNullOrEmpty(cb.MethodName)) continue;
@@ -359,6 +393,12 @@ public static class UnityYamlStreamParser
 
         foreach (var prefab in prefabOverrides)
         {
+            if (!string.IsNullOrEmpty(prefab.SourcePrefabGuid) &&
+                !sourcePrefabGuids.Contains(prefab.SourcePrefabGuid, StringComparer.OrdinalIgnoreCase))
+            {
+                sourcePrefabGuids.Add(prefab.SourcePrefabGuid);
+            }
+
             string parentPath = ResolveTransformPath(prefab.ParentTransformId, transforms, goPathCache);
             foreach (var mod in prefab.Modifications)
             {
@@ -399,7 +439,9 @@ public static class UnityYamlStreamParser
             assetGuid.ToLowerInvariant(),
             componentUsages,
             eventCallbacks,
-            serializedValues);
+            serializedValues,
+            sourcePrefabGuids,
+            correspondingSources);
     }
 
     private static void ParseMonoBehaviourLine(
@@ -492,6 +534,25 @@ public static class UnityYamlStreamParser
                     mb.PendingListItemIndent = indent;
                     mb.PendingListCount++;
                 }
+                if (trimmed.StartsWith("- ", StringComparison.Ordinal))
+                {
+                    ReadOnlySpan<char> itemRest = trimmed.Slice(2).TrimStart();
+                    if (TryExtractFieldFromFlowMap(itemRest, "guid", out var directGuid) &&
+                        !string.IsNullOrEmpty(directGuid) &&
+                        !string.Equals(directGuid, "00000000000000000000000000000000", StringComparison.Ordinal))
+                    {
+                        mb.SequenceGuidReferences.Add(new FieldEntry(mb.PendingListName, itemRest.ToString(), lineNumber));
+                    }
+                    else if (TrySplitKeyValue(itemRest, out var itemKey, out var itemVal) &&
+                             !IsUnityInternalField(itemKey) &&
+                             TryExtractFieldFromFlowMap(itemVal, "guid", out var itemValGuid) &&
+                             !string.IsNullOrEmpty(itemValGuid) &&
+                             !string.Equals(itemValGuid, "00000000000000000000000000000000", StringComparison.Ordinal))
+                    {
+                        string nestedKey = $"{mb.PendingListName}.{NormalizeBackingFieldKey(itemKey.ToString())}";
+                        mb.SequenceGuidReferences.Add(new FieldEntry(nestedKey, itemVal.ToString(), lineNumber));
+                    }
+                }
                 return;
             }
             if (indent <= mb.PendingListIndent)
@@ -520,6 +581,19 @@ public static class UnityYamlStreamParser
                         }
                     }
                 }
+                else if (mb.PendingListCount > 0 &&
+                         !trimmed.StartsWith("- ", StringComparison.Ordinal) &&
+                         !trimmed.SequenceEqual("-") &&
+                         TrySplitKeyValue(trimmed, out var subKey2, out var subVal2) &&
+                         !IsUnityInternalField(subKey2) &&
+                         TryExtractFieldFromFlowMap(subVal2, "guid", out var subGuid) &&
+                         !string.IsNullOrEmpty(subGuid) &&
+                         !string.Equals(subGuid, "00000000000000000000000000000000", StringComparison.Ordinal))
+                {
+                    string cleanSubKey2 = NormalizeBackingFieldKey(subKey2.ToString());
+                    string nestedKey2 = $"{mb.PendingListName}.{cleanSubKey2}";
+                    mb.SequenceGuidReferences.Add(new FieldEntry(nestedKey2, subVal2.ToString(), lineNumber));
+                }
                 return;
             }
         }
@@ -531,6 +605,23 @@ public static class UnityYamlStreamParser
 
         if (indent != 2)
         {
+            return;
+        }
+
+        if (key.SequenceEqual("m_CorrespondingSourceObject"))
+        {
+            if (TryExtractFieldFromFlowMap(val, "guid", out var srcGuid) &&
+                !string.IsNullOrEmpty(srcGuid) &&
+                !string.Equals(srcGuid, "00000000000000000000000000000000", StringComparison.Ordinal))
+            {
+                mb.CorrespondingSourceGuid = srcGuid.ToLowerInvariant();
+            }
+            if (TryExtractFieldFromFlowMap(val, "fileID", out var srcFileId) &&
+                !string.IsNullOrEmpty(srcFileId) &&
+                srcFileId != "0")
+            {
+                mb.CorrespondingSourceFileId = srcFileId;
+            }
             return;
         }
 
@@ -674,6 +765,17 @@ public static class UnityYamlStreamParser
                 TryExtractFieldFromFlowMap(val, "fileID", out var parentTr))
             {
                 prefab.ParentTransformId = parentTr;
+            }
+            else if (key.SequenceEqual("m_SourcePrefab") &&
+                     TryExtractFieldFromFlowMap(val, "guid", out var srcPrefabGuid) &&
+                     !string.IsNullOrEmpty(srcPrefabGuid) &&
+                     !string.Equals(srcPrefabGuid, "00000000000000000000000000000000", StringComparison.Ordinal))
+            {
+                prefab.SourcePrefabGuid = srcPrefabGuid.ToLowerInvariant();
+                if (!allPrefabs.Contains(prefab))
+                {
+                    allPrefabs.Add(prefab);
+                }
             }
             else if (key.SequenceEqual("m_Modifications") && val.Length == 0)
             {
@@ -973,8 +1075,11 @@ public static class UnityYamlStreamParser
         public string GameObjectId { get; set; } = "0";
         public string AssetName { get; set; } = string.Empty;
         public string ScriptGuid { get; set; } = string.Empty;
+        public string CorrespondingSourceGuid { get; set; } = string.Empty;
+        public string CorrespondingSourceFileId { get; set; } = string.Empty;
         public Dictionary<string, string> Fields { get; } = new(StringComparer.Ordinal);
         public List<FieldEntry> FieldRecords { get; } = new();
+        public List<FieldEntry> SequenceGuidReferences { get; } = new();
         public List<PendingCallback> PendingCallbacks { get; } = new();
         public string? PendingListName { get; set; }
         public int PendingListLine { get; set; }
@@ -1003,6 +1108,7 @@ public static class UnityYamlStreamParser
     {
         public string FileId { get; }
         public string ParentTransformId { get; set; } = string.Empty;
+        public string SourcePrefabGuid { get; set; } = string.Empty;
         public List<PendingMod> Modifications { get; } = new();
 
         public PrefabOverrideBlock(string fileId)

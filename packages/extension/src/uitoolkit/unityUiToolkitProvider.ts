@@ -102,6 +102,16 @@ function walkUiToolkitFiles(dir: string, out: string[] = []): string[] {
   while (stack.length > 0) {
     const current = stack.pop();
     if (!current) continue;
+    let realCurrent: string;
+    try {
+      realCurrent = fs.realpathSync(current);
+    } catch {
+      continue;
+    }
+    const dirKey = process.platform === 'win32' ? realCurrent.toLowerCase() : realCurrent;
+    if (visitedRealDirs.has(dirKey)) continue;
+    visitedRealDirs.add(dirKey);
+
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(current, { withFileTypes: true });
@@ -117,11 +127,7 @@ function walkUiToolkitFiles(dir: string, out: string[] = []): string[] {
         try {
           const st = fs.statSync(full);
           if (st.isDirectory()) {
-            const real = fs.realpathSync(full);
-            if (!visitedRealDirs.has(real)) {
-              visitedRealDirs.add(real);
-              stack.push(full);
-            }
+            stack.push(full);
           } else if (st.isFile() && /\.(?:uxml|uss)$/i.test(entry.name)) {
             out.push(full);
           }

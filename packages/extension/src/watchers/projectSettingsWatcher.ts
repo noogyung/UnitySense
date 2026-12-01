@@ -190,11 +190,19 @@ export function parseEditorBuildSettingsYaml(content: string): BuildSceneEntry[]
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
-    if (trimmed === 'm_Scenes:') {
-      inScenes = true;
+    if (!trimmed || trimmed.startsWith('%') || trimmed.startsWith('---')) continue;
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (trimmed === 'm_Scenes:' || trimmed === 'm_Scenes: []') {
+      inScenes = !trimmed.endsWith('[]');
       continue;
     }
     if (!inScenes) continue;
+
+    if (indent <= 2 && !trimmed.startsWith('-') && /^[A-Za-z_][A-Za-z0-9_]*:/.test(trimmed)) {
+      flush();
+      inScenes = false;
+      continue;
+    }
 
     if (trimmed.startsWith('- enabled:')) {
       flush();
@@ -350,7 +358,8 @@ function scanAssetsForSettings(
         out.controllerFiles.push(full);
       } else if (entry.name.endsWith('.inputactions')) {
         out.inputActionFiles.push(full);
-      } else if (inResourcesRoot && !entry.name.endsWith('.meta')) {
+      }
+      if (inResourcesRoot && !entry.name.endsWith('.meta')) {
         const rel = path.relative(inResourcesRoot, full).replace(/\\/g, '/');
         const ext = path.extname(rel);
         out.resourcePaths.push(ext ? rel.slice(0, -ext.length) : rel);
@@ -430,6 +439,19 @@ export class ProjectSettingsWatcher implements vscode.Disposable {
   public updateContext(newContext: UnityProjectContext): void {
     this.context = newContext;
     this.disposeWatchers();
+    this.inputActions = [];
+    this.resourcePaths = [];
+    this.cache = {
+      schemaVersion: 1,
+      updatedAt: new Date().toISOString(),
+      tags: [...BUILTIN_UNITY_TAGS],
+      layers: [],
+      sortingLayers: [],
+      inputAxes: [],
+      buildScenes: [],
+      animatorControllers: [],
+    };
+    void this.rebuildCache().catch(() => {});
     if (this.enableWatchers) {
       this.setupWatchers();
     }

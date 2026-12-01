@@ -59,7 +59,12 @@ export class MetaFileSyncManager implements vscode.Disposable {
     if (typeof workspaceWithRename.onDidRenameFiles === 'function') {
       this.disposables.push(
         workspaceWithRename.onDidRenameFiles((e) => {
-          void this.handleDidRenameFiles(e.files).catch(() => {});
+          const delayMs = isUnityEditorRunning(this.projectRoot) ? 2500 : 150;
+          const timer = setTimeout(() => {
+            this.pendingCreateTimers.delete(timer);
+            void this.handleDidRenameFiles(e.files).catch(() => {});
+          }, delayMs);
+          this.pendingCreateTimers.add(timer);
         }),
       );
     }
@@ -190,7 +195,7 @@ export class MetaFileSyncManager implements vscode.Disposable {
     }
     ancestors.reverse();
     const uris = ancestors.map((dir) => vscode.Uri.file(dir));
-    return this.handleDidCreateFiles(uris);
+    return this.createMetaFilesInternal(uris);
   }
 
   private async createMissingMetaRecursively(entryPath: string): Promise<string[]> {
@@ -198,9 +203,20 @@ export class MetaFileSyncManager implements vscode.Disposable {
     try {
       const stat = fs.statSync(entryPath);
       if (stat.isDirectory()) {
+        const visitedRealDirs = new Set<string>();
         const stack = [entryPath];
         while (stack.length > 0) {
           const dir = stack.pop()!;
+          let realDir: string;
+          try {
+            realDir = fs.realpathSync(dir);
+          } catch {
+            continue;
+          }
+          const dirKey = process.platform === 'win32' ? realDir.toLowerCase() : realDir;
+          if (visitedRealDirs.has(dirKey)) continue;
+          visitedRealDirs.add(dirKey);
+
           let entries: fs.Dirent[];
           try {
             entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -210,9 +226,22 @@ export class MetaFileSyncManager implements vscode.Disposable {
           for (const child of entries) {
             if (child.name.startsWith('.') || child.name.endsWith('.meta')) continue;
             const full = path.join(dir, child.name);
-            if (this.isEligibleUnityPath(full)) {
+            if (!this.isEligibleUnityPath(full)) continue;
+            if (child.isDirectory()) {
               targets.push(vscode.Uri.file(full));
-              if (child.isDirectory()) stack.push(full);
+              stack.push(full);
+            } else if (child.isSymbolicLink()) {
+              try {
+                const childStat = fs.statSync(full);
+                targets.push(vscode.Uri.file(full));
+                if (childStat.isDirectory()) {
+                  stack.push(full);
+                }
+              } catch {
+                // Ignore broken symlinks
+              }
+            } else {
+              targets.push(vscode.Uri.file(full));
             }
           }
         }
@@ -220,7 +249,7 @@ export class MetaFileSyncManager implements vscode.Disposable {
     } catch {
       // Ignore missing entry
     }
-    return this.handleDidCreateFiles(targets);
+    return this.createMetaFilesInternal(targets);
   }
 
   public handleWillDeleteFiles(event: vscode.FileWillDeleteEvent): void {
@@ -248,6 +277,20 @@ export class MetaFileSyncManager implements vscode.Disposable {
   }
 
   public async handleDidCreateFiles(files: readonly vscode.Uri[]): Promise<string[]> {
+    if (!this.isEnabled()) {
+      return [];
+    }
+
+    for (const uri of files) {
+      if (this.isEligibleUnityPath(uri.fsPath)) {
+        await this.ensureParentDirectoryMetas(uri.fsPath);
+      }
+    }
+
+    return this.createMetaFilesInternal(files);
+  }
+
+  private async createMetaFilesInternal(files: readonly vscode.Uri[]): Promise<string[]> {
     if (!this.isEnabled()) {
       return [];
     }

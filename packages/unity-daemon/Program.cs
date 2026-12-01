@@ -61,12 +61,24 @@ public static class DaemonEntry
             cts.Cancel();
         };
 
+        using var server = new RpcServer(cache, projectRoot, cacheFilePath);
         cache.MarkIndexing();
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
             try
             {
-                cache.BuildOrUpdateIndex(projectRoot, cacheFilePath, forceRebuild: false);
+                var rebuildResult = cache.BuildOrUpdateIndex(projectRoot, cacheFilePath, forceRebuild: false);
+                try
+                {
+                    await server.SendNotificationAsync(
+                        "index/ready",
+                        new { state = "ready", indexedAssets = rebuildResult.IndexedAssets },
+                        cts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore errors if stream is already closed
+                }
             }
             catch (Exception ex)
             {
@@ -74,7 +86,6 @@ public static class DaemonEntry
             }
         }, cts.Token);
 
-        using var server = new RpcServer(cache, projectRoot, cacheFilePath);
         await server.RunAsync(stdin, stdout, cts.Token).ConfigureAwait(false);
         return 0;
     }

@@ -46,7 +46,7 @@ export const DEFAULT_BLAME_COLUMN_FORMAT = '${date}  ${author}';
 export const DEFAULT_BLAME_COLUMN_WIDTH = 20;
 export const DEFAULT_BLAME_INLINE_FORMAT = '${author} - ${date} - ${summary}';
 
-const UNCOMMITTED_SHA = '0000000000000000000000000000000000000000';
+const UNCOMMITTED_SHA_RE = /^0{40,64}$/;
 const HEADER_RE = /^([0-9a-f]{40,64})\s+(\d+)\s+(\d+)(?:\s+(\d+))?$/;
 const DATE_TOKEN_RE = /YYYY|YY|MM|M|DD|D|HH|H|mm|m|ss|s/g;
 
@@ -69,12 +69,12 @@ export function parseGitBlamePorcelain(output: string): GitBlameLineInfo[] {
         const commit = commits.get(currentSha) ?? {
           sha: currentSha,
           shortSha: currentSha.slice(0, 8),
-          author: currentSha === UNCOMMITTED_SHA ? 'Not Committed Yet' : 'Unknown',
+          author: UNCOMMITTED_SHA_RE.test(currentSha) ? 'Not Committed Yet' : 'Unknown',
           authorMail: '',
           authorTime: 0,
           authorTz: '+0000',
           summary: '',
-          isUncommitted: currentSha === UNCOMMITTED_SHA,
+          isUncommitted: UNCOMMITTED_SHA_RE.test(currentSha),
         };
         const prev = results.length > 0 ? results[results.length - 1] : undefined;
         const isGroupStart = !prev || prev.commit.sha !== commit.sha || prev.lineNumber + 1 !== currentLineNumber;
@@ -96,7 +96,7 @@ export function parseGitBlamePorcelain(output: string): GitBlameLineInfo[] {
         currentSha = sha;
         currentLineNumber = Number.parseInt(m[3], 10);
         if (!commits.has(sha)) {
-          const isUncommitted = sha === UNCOMMITTED_SHA;
+          const isUncommitted = UNCOMMITTED_SHA_RE.test(sha);
           commits.set(sha, {
             sha,
             shortSha: isUncommitted ? '00000000' : sha.slice(0, 8),

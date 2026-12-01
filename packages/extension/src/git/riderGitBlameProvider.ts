@@ -148,10 +148,7 @@ async function defaultGitBlameRunner(
   const gitBin = resolveGitExecutable();
 
   if (unsavedContent !== undefined) {
-    const liveOut = await runGitBlameWithStdin(gitBin, cwd, baseName, unsavedContent);
-    if (liveOut) {
-      return liveOut;
-    }
+    return runGitBlameWithStdin(gitBin, cwd, baseName, unsavedContent);
   }
 
   try {
@@ -187,7 +184,9 @@ export class RiderGitBlameProvider implements vscode.Disposable {
   private readonly editorAnnotateOverrides = new Map<string, boolean>();
   private readonly cache = new Map<string, CachedBlameEntry>();
   private readonly pendingLoads = new Map<string, Promise<Map<number, GitBlameLineInfo> | null>>();
-  private readonly refreshGenerations = new Map<string, number>();
+  private readonly closedDocs = new Set<string>();
+  private readonly gutterGenerations = new WeakMap<vscode.TextEditor, number>();
+  private readonly inlineGenerations = new WeakMap<vscode.TextEditor, number>();
   private readonly changeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly gutterDecorationType: vscode.TextEditorDecorationType;
   private readonly heatStripDecorationType: vscode.TextEditorDecorationType;
@@ -262,11 +261,15 @@ export class RiderGitBlameProvider implements vscode.Disposable {
       }),
       vscode.workspace.onDidCloseTextDocument((doc) => {
         const key = doc.uri.toString();
+        this.closedDocs.add(key);
         this.clearChangeTimer(key);
         this.editorAnnotateOverrides.delete(key);
         this.cache.delete(key);
-        this.pendingLoads.delete(key);
-        this.refreshGenerations.delete(key);
+        for (const inFlightKey of this.pendingLoads.keys()) {
+          if (inFlightKey.startsWith(`${key}|`)) {
+            this.pendingLoads.delete(inFlightKey);
+          }
+        }
       }),
       vscode.window.onDidChangeActiveTextEditor((editor) => {
         if (editor) {
@@ -580,8 +583,10 @@ export class RiderGitBlameProvider implements vscode.Disposable {
   public async refreshEditor(editor: vscode.TextEditor): Promise<void> {
     if (this.disposed) return;
     const key = editor.document.uri.toString();
-    const gen = (this.refreshGenerations.get(key) ?? 0) + 1;
-    this.refreshGenerations.set(key, gen);
+    const gutterGen = (this.gutterGenerations.get(editor) ?? 0) + 1;
+    this.gutterGenerations.set(editor, gutterGen);
+    const inlineGen = (this.inlineGenerations.get(editor) ?? 0) + 1;
+    this.inlineGenerations.set(editor, inlineGen);
 
     if (!this.isFeatureEnabled()) {
       this.editorAnnotateOverrides.delete(key);
@@ -599,26 +604,29 @@ export class RiderGitBlameProvider implements vscode.Disposable {
     }
 
     const blameMap = await this.loadBlameMap(editor.document);
-    if (this.disposed || this.refreshGenerations.get(key) !== gen) {
-      return;
-    }
-    if (!blameMap || blameMap.size === 0) {
-      this.clearGutterDecorations(editor);
-      editor.setDecorations?.(this.inlineDecorationType, []);
+    if (this.disposed) {
       return;
     }
 
-    if (wantGutter && this.isAnnotated(editor.document.uri)) {
-      this.ensureWrapContinuationDecorationType();
-      this.applyGutterDecorations(editor, blameMap);
-    } else {
-      this.clearGutterDecorations(editor);
+    if (this.gutterGenerations.get(editor) === gutterGen) {
+      if (!blameMap || blameMap.size === 0) {
+        this.clearGutterDecorations(editor);
+      } else if (wantGutter && this.isAnnotated(editor.document.uri)) {
+        this.ensureWrapContinuationDecorationType();
+        this.applyGutterDecorations(editor, blameMap);
+      } else {
+        this.clearGutterDecorations(editor);
+      }
     }
 
-    if (wantInline && this.isInlineCurrentLineEnabled()) {
-      this.applyInlineCurrentLine(editor, blameMap);
-    } else {
-      editor.setDecorations?.(this.inlineDecorationType, []);
+    if (this.inlineGenerations.get(editor) === inlineGen) {
+      if (!blameMap || blameMap.size === 0) {
+        editor.setDecorations?.(this.inlineDecorationType, []);
+      } else if (wantInline && this.isInlineCurrentLineEnabled()) {
+        this.applyInlineCurrentLine(editor, blameMap);
+      } else {
+        editor.setDecorations?.(this.inlineDecorationType, []);
+      }
     }
   }
 
@@ -628,12 +636,11 @@ export class RiderGitBlameProvider implements vscode.Disposable {
       editor.setDecorations?.(this.inlineDecorationType, []);
       return;
     }
-    const key = editor.document.uri.toString();
-    const gen = (this.refreshGenerations.get(key) ?? 0) + 1;
-    this.refreshGenerations.set(key, gen);
+    const inlineGen = (this.inlineGenerations.get(editor) ?? 0) + 1;
+    this.inlineGenerations.set(editor, inlineGen);
 
     const blameMap = await this.loadBlameMap(editor.document);
-    if (this.disposed || this.refreshGenerations.get(key) !== gen || !this.isInlineCurrentLineEnabled()) {
+    if (this.disposed || this.inlineGenerations.get(editor) !== inlineGen || !this.isInlineCurrentLineEnabled()) {
       return;
     }
     if (!blameMap || blameMap.size === 0) {
@@ -836,6 +843,7 @@ export class RiderGitBlameProvider implements vscode.Disposable {
     const isDirty = Boolean(doc.isDirty);
     const docVersion = typeof doc.version === 'number' ? doc.version : 0;
     const key = doc.uri.toString();
+    this.closedDocs.delete(key);
     const cached = this.cache.get(key);
     if (
       cached &&
@@ -854,7 +862,7 @@ export class RiderGitBlameProvider implements vscode.Disposable {
 
     const loadPromise = (async (): Promise<Map<number, GitBlameLineInfo> | null> => {
       const output = await this.runner(filePath, isDirty ? doc.getText() : undefined);
-      if (!output) {
+      if (!output || this.disposed || this.closedDocs.has(key)) {
         return null;
       }
 
@@ -864,7 +872,9 @@ export class RiderGitBlameProvider implements vscode.Disposable {
         linesByNumber.set(item.lineNumber, item);
       }
 
-      this.cache.set(key, { mtimeMs, docVersion, isDirty, linesByNumber });
+      if (!this.disposed && !this.closedDocs.has(key)) {
+        this.cache.set(key, { mtimeMs, docVersion, isDirty, linesByNumber });
+      }
       return linesByNumber;
     })().finally(() => {
       this.pendingLoads.delete(inFlightKey);
@@ -906,6 +916,8 @@ export class RiderGitBlameProvider implements vscode.Disposable {
     this.wrapContinuationDecorationType.dispose();
     this.editorAnnotateOverrides.clear();
     this.cache.clear();
+    this.pendingLoads.clear();
+    this.closedDocs.clear();
     while (this.disposables.length > 0) {
       this.disposables.pop()?.dispose();
     }

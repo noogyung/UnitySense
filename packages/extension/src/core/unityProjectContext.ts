@@ -259,7 +259,13 @@ export class UnityProjectContextManager implements vscode.Disposable {
     if (explicit) {
       const resolvedExplicit = path.isAbsolute(explicit) ? explicit : path.resolve(projectRoot, explicit);
       if (fs.existsSync(resolvedExplicit)) {
-        return resolvedExplicit;
+        try {
+          return fs.statSync(resolvedExplicit).isDirectory()
+            ? resolvedExplicit
+            : path.dirname(resolvedExplicit);
+        } catch {
+          return resolvedExplicit;
+        }
       }
     }
 
