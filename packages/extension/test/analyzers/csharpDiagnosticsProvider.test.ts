@@ -343,4 +343,65 @@ describe('collectUnityCSharpDiagnostics', () => {
     const inactiveEditorDiags = await collectUnityCSharpDiagnostics(inactiveEditorDoc, makeCache());
     expect(inactiveEditorDiags.some((d) => d.code === 'UB1004')).toBe(false);
   });
+
+  it('handles expression-bodied Update, nested generics, .Update() calls, Burst arrays/partials, #region quotes, and scoped UB1004', async () => {
+    const code = [
+      'using UnityEngine;',
+      'using Unity.Burst;',
+      '#region "UnclosedQuoteInRegion',
+      'public class Stage5DiagActor : MonoBehaviour',
+      '{',
+      '    #if UNITY_EDITOR',
+      '    void EditorOnlyHelper() {}',
+      '    #endif',
+      '    void Update() => GetComponent<Foo<Bar>>();',
+      '    void NotUpdate(Helper obj)',
+      '    {',
+      '        if (obj.Update()) { GetComponent<Rigidbody>(); }',
+      '    }',
+      '    [BurstCompile]',
+      '    static partial void ForwardDecl();',
+      '    static void NonBurstAfterPartial() { var s = $"ok {1}"; }',
+      '    [BurstCompile]',
+      '    static void BurstArrayAndDiscard()',
+      '    {',
+      '        var arr = new int[4];',
+      '        var s = $"bad {1}";',
+      '        LogOnly($"ignored {2}");',
+      '    }',
+      '    [BurstDiscard]',
+      '    static void LogOnly(string m) => Debug.Log($"discard {m}");',
+      '}',
+      'public class UnguardedEditor : Editor {}',
+      '#endregion',
+    ].join('\n');
+
+    const doc = vscode.__mock.createTextDocument(
+      vscode.Uri.file('D:/Proj/Assets/Scripts/Stage5DiagActor.cs'),
+      code,
+      'csharp',
+    );
+    const diags = await collectUnityCSharpDiagnostics(doc, makeCache());
+
+    // 1. Expression-bodied Update() => GetComponent<Foo<Bar>>() -> UB1002 on line 8
+    const ub1002Lines = diags.filter((d) => d.code === 'UB1002').map((d) => d.range.start.line);
+    expect(ub1002Lines).toContain(8);
+    // 2. obj.Update() { GetComponent<Rigidbody>(); } -> NOT UB1002 on line 11
+    expect(ub1002Lines).not.toContain(11);
+
+    // 3. Managed array `new int[4]` inside [BurstCompile] -> UB2001 on line 19
+    const ub2001Lines = diags.filter((d) => d.code === 'UB2001').map((d) => d.range.start.line);
+    expect(ub2001Lines).toContain(19);
+
+    // 4. Single-line [BurstCompile] partial void does NOT bleed into NonBurstAfterPartial (line 15);
+    //    BurstArrayAndDiscard (line 20) DOES get UB2003; expression-bodied [BurstDiscard] (line 24) does NOT get UB2003
+    const ub2003Lines = diags.filter((d) => d.code === 'UB2003').map((d) => d.range.start.line);
+    expect(ub2003Lines).not.toContain(15);
+    expect(ub2003Lines).toContain(20);
+    expect(ub2003Lines).not.toContain(24);
+
+    // 5. UB1004 still fires on UnguardedEditor (line 26) despite earlier #if UNITY_EDITOR in Stage5DiagActor
+    const ub1004Lines = diags.filter((d) => d.code === 'UB1004').map((d) => d.range.start.line);
+    expect(ub1004Lines).toContain(26);
+  });
 });

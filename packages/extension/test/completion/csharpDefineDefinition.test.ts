@@ -217,4 +217,72 @@ describe('C# #define and inactive preprocessor branch Go-to-Definition', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('ignores return/await/new keywords as return types and scopes member lookup to target class braces', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'unitysense-def-scope-'));
+    try {
+      const assetsScripts = path.join(tmpRoot, 'Assets', 'Scripts');
+      fs.mkdirSync(assetsScripts, { recursive: true });
+
+      const typesPath = path.join(assetsScripts, 'TwoClasses.cs');
+      fs.writeFileSync(
+        typesPath,
+        [
+          'public class ClassA',
+          '{',
+          '    public void OnlyInA() {}',
+          '}',
+          'public class ClassB',
+          '{',
+          '    public void Target() {}',
+          '}',
+        ].join('\n'),
+        'utf8',
+      );
+
+      const provider = new UnityCSharpDefinitionProvider({
+        projectRoot: tmpRoot,
+        getCache: emptyCache,
+      });
+
+      // 1. Same-file: `return Target();` must NOT be matched as declaration of Target;
+      //    ClassA.Target must NOT jump to ClassB.Target
+      const sameFileCode = [
+        '#if false',
+        'public class Caller',
+        '{',
+        '    int Run() { return Target(); }',
+        '    void Call() { ClassA.Target(); }',
+        '}',
+        'public class ClassA { public void Other() {} }',
+        'public class ClassB { public void Target() {} }',
+        '#endif',
+      ].join('\n');
+      const sameFileDoc = vscode.__mock.createTextDocument(
+        vscode.Uri.file(path.join(assetsScripts, 'SameFileScope.cs')),
+        sameFileCode,
+        'csharp',
+      );
+      const returnLoc = await provider.provideDefinition(sameFileDoc, new vscode.Position(3, 22));
+      // Should NOT point to line 3 (`return Target();`), should resolve to ClassB.Target (line 7) or undefined
+      assert.ok(!returnLoc || returnLoc.range.start.line !== 3);
+
+      const scopedSameFileLoc = await provider.provideDefinition(sameFileDoc, new vscode.Position(4, 26));
+      assert.equal(scopedSameFileLoc, undefined);
+
+      // 2. Workspace fallback: ClassA.Target in TwoClasses.cs must NOT jump to ClassB.Target
+      const wsCode = ['#if false', 'ClassA.Target();', '#endif'].join('\n');
+      const wsDoc = vscode.__mock.createTextDocument(
+        vscode.Uri.file(path.join(assetsScripts, 'WsScope.cs')),
+        wsCode,
+        'csharp',
+      );
+      const wsLoc = await provider.provideDefinition(wsDoc, new vscode.Position(1, 9));
+      assert.equal(wsLoc, undefined);
+
+      provider.dispose();
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

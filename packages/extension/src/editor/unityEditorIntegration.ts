@@ -149,7 +149,7 @@ export function resolveUnityEditorLogPath(
   return path.join(os.homedir(), '.config', 'unity3d', 'Editor.log');
 }
 
-export function stripJsoncCommentsAndTrailingCommas(raw: string): string {
+function stripJsoncComments(raw: string): string {
   const withoutComments: string[] = [];
   let inString = false;
   let i = 0;
@@ -207,9 +207,142 @@ export function stripJsoncCommentsAndTrailingCommas(raw: string): string {
     i++;
   }
 
-  const noCommentsStr = withoutComments.join('');
+  return withoutComments.join('');
+}
+
+function skipJsoncWhitespaceAndComments(raw: string, startIdx: number): number {
+  let i = startIdx;
+  const n = raw.length;
+  while (i < n) {
+    const ch = raw[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch === '/' && raw[i + 1] === '/') {
+      i += 2;
+      while (i < n && raw[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && raw[i + 1] === '*') {
+      i += 2;
+      while (i < n) {
+        if (raw[i] === '*' && raw[i + 1] === '/') {
+          i += 2;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function findJsoncConfigurationsArrayBounds(
+  rawText: string,
+): { openBracketIdx: number; closeBracketIdx: number } | null {
+  const n = rawText.length;
+  let objDepth = 0;
+  let arrDepth = 0;
+  let i = 0;
+
+  while (i < n) {
+    i = skipJsoncWhitespaceAndComments(rawText, i);
+    if (i >= n) break;
+
+    const ch = rawText[i];
+    if (ch === '{') {
+      objDepth++;
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      objDepth = Math.max(0, objDepth - 1);
+      i++;
+      continue;
+    }
+    if (ch === '[') {
+      arrDepth++;
+      i++;
+      continue;
+    }
+    if (ch === ']') {
+      arrDepth = Math.max(0, arrDepth - 1);
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      const strStart = i;
+      i++;
+      while (i < n) {
+        if (rawText[i] === '\\' && i + 1 < n) {
+          i += 2;
+          continue;
+        }
+        if (rawText[i] === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      if (objDepth === 1 && arrDepth === 0) {
+        const keyText = rawText.slice(strStart + 1, i - 1);
+        if (keyText === 'configurations') {
+          const colonIdx = skipJsoncWhitespaceAndComments(rawText, i);
+          if (rawText[colonIdx] === ':') {
+            const openBracketIdx = skipJsoncWhitespaceAndComments(rawText, colonIdx + 1);
+            if (rawText[openBracketIdx] === '[') {
+              let depth = 1;
+              let j = openBracketIdx + 1;
+              while (j < n) {
+                j = skipJsoncWhitespaceAndComments(rawText, j);
+                if (j >= n) break;
+                const c = rawText[j];
+                if (c === '"') {
+                  j++;
+                  while (j < n) {
+                    if (rawText[j] === '\\' && j + 1 < n) {
+                      j += 2;
+                      continue;
+                    }
+                    if (rawText[j] === '"') {
+                      j++;
+                      break;
+                    }
+                    j++;
+                  }
+                  continue;
+                }
+                if (c === '[') {
+                  depth++;
+                } else if (c === ']') {
+                  depth--;
+                  if (depth === 0) {
+                    return { openBracketIdx, closeBracketIdx: j };
+                  }
+                }
+                j++;
+              }
+              return null;
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    i++;
+  }
+
+  return null;
+}
+
+export function stripJsoncCommentsAndTrailingCommas(raw: string): string {
+  const noCommentsStr = stripJsoncComments(raw);
   const out: string[] = [];
-  inString = false;
+  let inString = false;
   for (let j = 0; j < noCommentsStr.length; j++) {
     const ch = noCommentsStr[j];
     if (inString) {
@@ -313,49 +446,21 @@ export function generateUnityLaunchConfig(projectRoot: string): {
   if (existed && existingIdx < 0) {
     // Preserve user comments/formatting in existing JSONC launch.json when appending a new config
     const rawText = fs.readFileSync(launchPath, 'utf8').replace(/^\uFEFF/, '');
-    const arrMatch = /"configurations"\s*:\s*\[/.exec(rawText);
-    if (arrMatch) {
-      let depth = 0;
-      let inStr = false;
-      let esc = false;
-      let closeBracketIdx = -1;
-      for (let i = arrMatch.index + arrMatch[0].length - 1; i < rawText.length; i++) {
-        const ch = rawText[i];
-        if (esc) {
-          esc = false;
-          continue;
-        }
-        if (inStr) {
-          if (ch === '\\') esc = true;
-          else if (ch === '"') inStr = false;
-          continue;
-        }
-        if (ch === '"') {
-          inStr = true;
-        } else if (ch === '[') {
-          depth++;
-        } else if (ch === ']') {
-          depth--;
-          if (depth === 0) {
-            closeBracketIdx = i;
-            break;
-          }
-        }
-      }
-      if (closeBracketIdx !== -1) {
-        const innerBefore = rawText.slice(arrMatch.index + arrMatch[0].length, closeBracketIdx);
-        const innerWithoutComments = stripJsoncCommentsAndTrailingCommas(innerBefore).trim();
-        const hasItems = innerWithoutComments.length > 0;
-        const needsComma =
-          hasItems && !/,\s*$/.test(innerBefore.replace(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, ''));
-        const entryJson = JSON.stringify(unityConfig, null, 2)
-          .split('\n')
-          .map((l) => `    ${l}`)
-          .join('\n');
-        const prefix = rawText.slice(0, closeBracketIdx);
-        const suffix = rawText.slice(closeBracketIdx);
-        outputText = `${prefix}${needsComma ? ',' : ''}\n${entryJson}\n  ${suffix}`;
-      }
+    const bounds = findJsoncConfigurationsArrayBounds(rawText);
+    if (bounds) {
+      const { openBracketIdx, closeBracketIdx } = bounds;
+      const innerBefore = rawText.slice(openBracketIdx + 1, closeBracketIdx);
+      const innerWithoutComments = stripJsoncCommentsAndTrailingCommas(innerBefore).trim();
+      const hasItems = innerWithoutComments.length > 0;
+      const needsComma =
+        hasItems && !/,\s*$/.test(stripJsoncComments(innerBefore));
+      const entryJson = JSON.stringify(unityConfig, null, 2)
+        .split('\n')
+        .map((l) => `    ${l}`)
+        .join('\n');
+      const prefix = rawText.slice(0, closeBracketIdx);
+      const suffix = rawText.slice(closeBracketIdx);
+      outputText = `${prefix}${needsComma ? ',' : ''}\n${entryJson}\n  ${suffix}`;
     }
   }
 

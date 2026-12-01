@@ -536,4 +536,73 @@ describe('UnityCSharpCodeActionProvider', () => {
     expect(afterHash).toContain('private static readonly int MainTexId2 = Shader.PropertyToID("MainTex");');
     expect(afterHash).toContain('_mat.SetFloat(MainTexId2, 1f);');
   });
+
+  it('handles single-line classes/methods, non-void expression-bodied Awake, blank/comment lines before brace, and nested/overloaded Awake', async () => {
+    fs.mkdirSync(TEMP_DIR, { recursive: true });
+    const provider = new UnityCSharpCodeActionProvider();
+
+    // 1. Single-line class + single-line method with GetComponent and PropertyToID
+    const oneLinePath = path.join(TEMP_DIR, 'OneLineClass.cs');
+    const oneLineSource =
+      'using UnityEngine; public class OneLineActor : MonoBehaviour { void Update() { var rb = GetComponent<Rigidbody>(); Shader.PropertyToID("_MainTex"); } }';
+    fs.writeFileSync(oneLinePath, oneLineSource, 'utf8');
+    const oneLineDoc = vscode.__mock.createTextDocument(vscode.Uri.file(oneLinePath), oneLineSource, 'csharp');
+    const gcCol = oneLineSource.indexOf('GetComponent');
+    const oneLineGcFix = provider
+      .provideCodeActions(oneLineDoc, new vscode.Range(0, gcCol, 0, gcCol))
+      .find((a) => a.title.includes("Awake()에 'Rigidbody'"));
+    expect(oneLineGcFix).toBeDefined();
+    await vscode.workspace.applyEdit(oneLineGcFix!.edit!);
+    const afterOneLine = fs.readFileSync(oneLinePath, 'utf8');
+    expect(afterOneLine.trim().endsWith('}')).toBe(true);
+    expect(afterOneLine).toContain('private Rigidbody _cachedRigidbody;');
+    expect(afterOneLine).toContain('_cachedRigidbody = GetComponent<Rigidbody>();');
+
+    // Single-line hash extraction inserts inside { ... }
+    fs.writeFileSync(oneLinePath, oneLineSource, 'utf8');
+    const oneLineDoc2 = vscode.__mock.createTextDocument(vscode.Uri.file(oneLinePath), oneLineSource, 'csharp');
+    const hashCol = oneLineSource.indexOf('Shader.PropertyToID');
+    const oneLineHashFix = provider
+      .provideCodeActions(oneLineDoc2, new vscode.Range(0, hashCol, 0, hashCol))
+      .find((a) => a.title.includes('static readonly int'));
+    expect(oneLineHashFix).toBeDefined();
+    await vscode.workspace.applyEdit(oneLineHashFix!.edit!);
+    const afterOneLineHash = fs.readFileSync(oneLinePath, 'utf8');
+    expect(afterOneLineHash.trim().endsWith('}')).toBe(true);
+    expect(afterOneLineHash).toContain('private static readonly int MainTexId = Shader.PropertyToID("_MainTex");');
+
+    // 2. Non-void expression-bodied Awaitable Awake() emits `return` and skips nested/parameterized Awake
+    const awaitablePath = path.join(TEMP_DIR, 'AwaitableAwake.cs');
+    const awaitableSource = [
+      'using UnityEngine;',
+      'public class AwaitableActor : MonoBehaviour',
+      '{',
+      '    private class Inner { private void Awake() {} }',
+      '    private void Awake(bool force) {}',
+      '    private Awaitable Awake() => InitAsync();',
+      '    private Awaitable InitAsync() => Awaitable.NextFrameAsync();',
+      '    private void Update()',
+      '    // comment before brace',
+      '',
+      '    {',
+      '        var rb = GetComponent<Rigidbody>();',
+      '    }',
+      '}',
+    ].join('\n');
+    fs.writeFileSync(awaitablePath, awaitableSource, 'utf8');
+    const awaitableDoc = vscode.__mock.createTextDocument(
+      vscode.Uri.file(awaitablePath),
+      awaitableSource,
+      'csharp',
+    );
+    const awaitableFix = provider
+      .provideCodeActions(awaitableDoc, new vscode.Range(11, 20, 11, 20))
+      .find((a) => a.title.includes("Awake()에 'Rigidbody'"));
+    expect(awaitableFix).toBeDefined();
+    await vscode.workspace.applyEdit(awaitableFix!.edit!);
+    const afterAwaitable = fs.readFileSync(awaitablePath, 'utf8');
+    expect(afterAwaitable).toContain('return InitAsync();');
+    expect(afterAwaitable).toContain('private class Inner { private void Awake() {} }');
+    expect(afterAwaitable).toContain('private void Awake(bool force) {}');
+  });
 });

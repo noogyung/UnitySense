@@ -125,33 +125,82 @@ function findMatchingBraceEndLine(maskedLines: string[], openLine: number, openC
   return maskedLines.length - 1;
 }
 
+function findExpressionBodySemiLine(
+  maskedLines: string[],
+  arrowLine: number,
+  arrowCol: number,
+): number {
+  let parenDepth = 0;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  for (let l = arrowLine; l < maskedLines.length; l++) {
+    const ln = maskedLines[l] ?? '';
+    const startCol = l === arrowLine ? arrowCol + 2 : 0;
+    for (let c = startCol; c < ln.length; c++) {
+      const ch = ln[c];
+      if (ch === '(') parenDepth++;
+      else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+      else if (ch === '{') braceDepth++;
+      else if (ch === '}') {
+        if (braceDepth === 0) return l;
+        braceDepth--;
+      } else if (ch === '[') bracketDepth++;
+      else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+      else if (ch === ';' && parenDepth === 0 && braceDepth === 0 && bracketDepth === 0) {
+        return l;
+      }
+    }
+  }
+  return arrowLine;
+}
+
 function findPerfCriticalMethodBlocks(maskedLines: string[]): BraceBlock[] {
   const blocks: BraceBlock[] = [];
-  const methodRe = /\b(Update|FixedUpdate|LateUpdate|OnGUI|OnRenderObject|OnAnimatorIK)\s*\(\s*(?:int\s+\w+\s*)?\)/;
+  const methodRe = /(?<!\.)\b(Update|FixedUpdate|LateUpdate|OnGUI|OnRenderObject|OnAnimatorIK)\s*\(\s*(?:int\s+\w+\s*)?\)/;
 
   for (let i = 0; i < maskedLines.length; i++) {
     const line = maskedLines[i] ?? '';
     const m = methodRe.exec(line);
     if (!m || !PERF_CRITICAL_METHODS.has(m[1])) continue;
-    // Skip method calls like Update();
-    if (line.slice(m.index + m[0].length).trimStart().startsWith(';')) continue;
 
-    // Locate opening brace on same or next 2 lines
+    // Locate opening brace or expression-body arrow (`=>`), allowing only whitespace in between
     let openLine = -1;
     let openCol = -1;
-    for (let look = i; look <= Math.min(maskedLines.length - 1, i + 2); look++) {
-      const braceIdx = (maskedLines[look] ?? '').indexOf('{', look === i ? m.index + m[0].length : 0);
-      if (braceIdx !== -1) {
-        openLine = look;
-        openCol = braceIdx;
+    let arrowLine = -1;
+    let arrowCol = -1;
+    let aborted = false;
+    for (let look = i; look <= Math.min(maskedLines.length - 1, i + 2) && !aborted; look++) {
+      const ln = maskedLines[look] ?? '';
+      let c = look === i ? m.index + m[0].length : 0;
+      while (c < ln.length) {
+        const ch = ln[c];
+        if (/\s/.test(ch)) {
+          c++;
+          continue;
+        }
+        if (ch === '{') {
+          openLine = look;
+          openCol = c;
+          break;
+        }
+        if (ch === '=' && ln[c + 1] === '>') {
+          arrowLine = look;
+          arrowCol = c;
+          break;
+        }
+        aborted = true;
         break;
       }
-      if ((maskedLines[look] ?? '').includes(';')) break;
+      if (openLine !== -1 || arrowLine !== -1) break;
     }
 
     if (openLine !== -1) {
       const endLine = findMatchingBraceEndLine(maskedLines, openLine, openCol);
       blocks.push({ startLine: openLine, endLine, headerName: m[1] });
+      i = endLine;
+    } else if (arrowLine !== -1) {
+      const endLine = findExpressionBodySemiLine(maskedLines, arrowLine, arrowCol);
+      blocks.push({ startLine: arrowLine, endLine, headerName: m[1] });
       i = endLine;
     }
   }
@@ -166,18 +215,42 @@ function findAttributedBlocks(
   const blocks: BraceBlock[] = [];
   for (let i = 0; i < maskedLines.length; i++) {
     const line = maskedLines[i] ?? '';
-    if (!attrPattern.test(line)) continue;
+    const attrMatch = attrPattern.exec(line);
+    if (!attrMatch) continue;
 
     let openLine = -1;
     let openCol = -1;
-    for (let look = i; look <= Math.min(maskedLines.length - 1, i + 5); look++) {
-      const braceIdx = (maskedLines[look] ?? '').indexOf('{');
-      if (braceIdx !== -1) {
-        openLine = look;
-        openCol = braceIdx;
-        break;
+    let arrowLine = -1;
+    let arrowCol = -1;
+    let aborted = false;
+    let bracketDepth = 0;
+    for (let look = i; look <= Math.min(maskedLines.length - 1, i + 5) && !aborted; look++) {
+      const ln = maskedLines[look] ?? '';
+      const startCol = look === i ? attrMatch.index : 0;
+      for (let c = startCol; c < ln.length; c++) {
+        const ch = ln[c];
+        if (ch === '[') {
+          bracketDepth++;
+        } else if (ch === ']' && bracketDepth > 0) {
+          bracketDepth--;
+        } else if (bracketDepth === 0) {
+          if (ch === '{') {
+            openLine = look;
+            openCol = c;
+            break;
+          }
+          if (ch === '=' && ln[c + 1] === '>') {
+            arrowLine = look;
+            arrowCol = c;
+            break;
+          }
+          if (ch === ';') {
+            aborted = true;
+            break;
+          }
+        }
       }
-      if (look > i && (maskedLines[look] ?? '').includes(';')) break;
+      if (openLine !== -1 || arrowLine !== -1) break;
     }
 
     if (openLine !== -1) {
@@ -193,6 +266,10 @@ function findAttributedBlocks(
       }
       const endLine = findMatchingBraceEndLine(maskedLines, openLine, openCol);
       blocks.push({ startLine: openLine, endLine, headerName: 'BurstCompile' });
+      i = endLine;
+    } else if (arrowLine !== -1) {
+      const endLine = findExpressionBodySemiLine(maskedLines, arrowLine, arrowCol);
+      blocks.push({ startLine: arrowLine, endLine, headerName: 'BurstCompile' });
       i = endLine;
     }
   }
@@ -264,6 +341,21 @@ function findInterpolatedStringStarts(source: string): Map<number, Array<{ col: 
   const trySkipCommentOrString = (): boolean => {
     const ch = source[i];
     const next = source[i + 1];
+    if ((i === 0 || source[i - 1] === '\n') && (ch === ' ' || ch === '\t' || ch === '#')) {
+      let k = i;
+      while (k < n && (source[k] === ' ' || source[k] === '\t')) {
+        k++;
+      }
+      if (source[k] === '#') {
+        const rest = source.slice(k, Math.min(n, k + 32));
+        if (/^#\s*(?:region|endregion|error|warning|pragma|line|nullable)\b/.test(rest)) {
+          while (i < n && source[i] !== '\n' && source[i] !== '\r') {
+            advance(1);
+          }
+          return true;
+        }
+      }
+    }
     if (ch === '/' && next === '/') {
       advance(2);
       while (i < n && source[i] !== '\n') advance(1);
@@ -344,7 +436,13 @@ function findInterpolatedStringStarts(source: string): Map<number, Array<{ col: 
       record(line, col, 2);
       advance(2);
       while (i < n) {
+        if (source[i] === '\n' || source[i] === '\r') {
+          break;
+        }
         if (source[i] === '\\' && i + 1 < n) {
+          if (source[i + 1] === '\n' || source[i + 1] === '\r') {
+            break;
+          }
           advance(2);
           continue;
         }
@@ -385,7 +483,13 @@ function findInterpolatedStringStarts(source: string): Map<number, Array<{ col: 
     if (ch === '"') {
       advance(1);
       while (i < n) {
+        if (source[i] === '\n' || source[i] === '\r') {
+          break;
+        }
         if (source[i] === '\\' && i + 1 < n) {
+          if (source[i + 1] === '\n' || source[i + 1] === '\r') {
+            break;
+          }
           advance(2);
           continue;
         }
@@ -480,34 +584,53 @@ export async function collectUnityCSharpDiagnostics(
       activeMaskedText,
     );
   const isEditorScript = isInEditorFolder || editorClassMatch !== null;
-  const hasUnityEditorGuard = lines.some((ln) => {
-    const clean = ln.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/, '').trim();
-    return /^#\s*(?:if|elif)\b/.test(clean) && /\bUNITY_EDITOR\b/.test(clean.replace(/!\s*UNITY_EDITOR\b/g, ''));
-  });
+  const isLineGuardedByUnityEditor = (targetLine: number): boolean => {
+    const stack: boolean[] = [];
+    for (let i = 0; i <= targetLine && i < maskedLines.length; i++) {
+      const trimmed = (maskedLines[i] ?? '').trim();
+      if (/^#\s*if\b/.test(trimmed)) {
+        const hasPositiveUnityEditor = /\bUNITY_EDITOR\b/.test(trimmed.replace(/!\s*UNITY_EDITOR\b/g, ''));
+        stack.push(hasPositiveUnityEditor);
+      } else if (/^#\s*elif\b/.test(trimmed)) {
+        const hasPositiveUnityEditor = /\bUNITY_EDITOR\b/.test(trimmed.replace(/!\s*UNITY_EDITOR\b/g, ''));
+        if (stack.length > 0) {
+          stack[stack.length - 1] = hasPositiveUnityEditor;
+        }
+      } else if (/^#\s*else\b/.test(trimmed)) {
+        if (stack.length > 0) {
+          stack[stack.length - 1] = false;
+        }
+      } else if (/^#\s*endif\b/.test(trimmed)) {
+        stack.pop();
+      }
+    }
+    return stack.some(Boolean);
+  };
 
   if (
     /[\\/]Assets[\\/]/i.test(fsPath) &&
     !isInEditorFolder &&
-    editorClassMatch !== null &&
-    !hasUnityEditorGuard
+    editorClassMatch !== null
   ) {
     const baseTypeName = editorClassMatch[2];
     const matchIdx = editorClassMatch.index;
     const prefix = activeMaskedText.slice(0, matchIdx);
     const lastNl = prefix.lastIndexOf('\n');
     const lineNum = prefix.split('\n').length - 1;
-    const colNum = lastNl < 0 ? matchIdx : matchIdx - lastNl - 1;
-    const classNameOffset = editorClassMatch[0].indexOf(editorClassMatch[1]);
-    diags.push(
-      makeDiag(
-        lineNum,
-        colNum + Math.max(0, classNameOffset),
-        editorClassMatch[1].length,
-        `[UnitySense] Editor 전용 클래스('${baseTypeName}')가 'Editor' 폴더 외부에 선언되어 Player 어셈블리에서 UnityEditor 참조 오류(CS0246)가 발생할 수 있습니다. 'Editor' 폴더로 이동하거나 '#if UNITY_EDITOR'로 감싸세요.`,
-        vscode.DiagnosticSeverity.Warning,
-        'UB1004',
-      ),
-    );
+    if (!isLineGuardedByUnityEditor(lineNum)) {
+      const colNum = lastNl < 0 ? matchIdx : matchIdx - lastNl - 1;
+      const classNameOffset = editorClassMatch[0].indexOf(editorClassMatch[1]);
+      diags.push(
+        makeDiag(
+          lineNum,
+          colNum + Math.max(0, classNameOffset),
+          editorClassMatch[1].length,
+          `[UnitySense] Editor 전용 클래스('${baseTypeName}')가 'Editor' 폴더 외부에 선언되어 Player 어셈블리에서 UnityEditor 참조 오류(CS0246)가 발생할 수 있습니다. 'Editor' 폴더로 이동하거나 '#if UNITY_EDITOR'로 감싸세요.`,
+          vscode.DiagnosticSeverity.Warning,
+          'UB1004',
+        ),
+      );
+    }
   }
 
   // 1. UB1002: Performance-critical loop uncached lookups (GetComponent / Camera.main / Find*)
@@ -532,7 +655,7 @@ export async function collectUnityCSharpDiagnostics(
 
   const perfBlocks = findPerfCriticalMethodBlocks(maskedLines);
   const perfApiRe =
-    /(?<!\.)\b(?:(?:this\s*\.\s*)?(?:(?:gameObject|transform)\s*\.\s*)?)?(GetComponent(?:InChildren|InParent)?s?(?:\s*<[^>]+>)?\s*\()|\b(FindObject(?:s)?OfType(?:\s*<[^>]+>)?\s*\(|Find(?:First|Any)?Objects?ByType(?:\s*<[^>]+>)?\s*\(|GameObject\.Find\s*\(|Camera\.main\b)/g;
+    /(?<!\.)\b(?:(?:this\s*\.\s*)?(?:(?:gameObject|transform)\s*\.\s*)?)?(GetComponent(?:InChildren|InParent)?s?(?:\s*<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)+>)?\s*\()|\b(FindObject(?:s)?OfType(?:\s*<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)+>)?\s*\(|Find(?:First|Any)?Objects?ByType(?:\s*<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)+>)?\s*\(|GameObject\.Find\s*\(|Camera\.main\b)/g;
 
   for (const block of perfBlocks) {
     for (let l = block.startLine; l <= block.endLine; l++) {
@@ -720,7 +843,7 @@ export async function collectUnityCSharpDiagnostics(
 
     const exceptionRe = /\b(try|catch|throw)\b/g;
     const managedStringRe = /\bstring\b|\bString\b/g;
-    const newTypeRe = /\bnew\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*(?:\(|\{|\[)/g;
+    const newTypeRe = /\bnew\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)+>)?\s*(\(|\{|\[)/g;
     const castTypeRe = /\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*[A-Za-z_(]/g;
     const declTypeRe = /^\s*(?:(?:public|private|protected|internal|readonly|static)\s+)*([A-Za-z_][A-Za-z0-9_]*)(?:<[^>]+>)?\s+[A-Za-z_][A-Za-z0-9_]*\s*[;=,)]/;
 
@@ -773,13 +896,27 @@ export async function collectUnityCSharpDiagnostics(
           );
         }
 
-        // UB2001 / UB2002: `new Type(...)`
+        // UB2001 / UB2002: `new Type(...)` or `new Type[...]`
         newTypeRe.lastIndex = 0;
         let nm: RegExpExecArray | null;
         while ((nm = newTypeRe.exec(mLine)) !== null) {
           const typeName = nm[1];
-          if (CSHARP_KEYWORDS.has(typeName)) continue;
+          const openDelim = nm[2];
           const typeCol = nm.index + nm[0].indexOf(typeName);
+          if (openDelim === '[') {
+            diags.push(
+              makeDiag(
+                l,
+                typeCol,
+                typeName.length,
+                `[UnitySense] [BurstCompile] 컨텍스트 내부에서 관리 배열('new ${typeName}[]') 할당은 사용할 수 없습니다.`,
+                vscode.DiagnosticSeverity.Error,
+                'UB2001',
+              ),
+            );
+            continue;
+          }
+          if (CSHARP_KEYWORDS.has(typeName)) continue;
           const kind = await resolveType(l, typeCol, typeName);
           if (kind === 'class' || kind === 'delegate') {
             diags.push(

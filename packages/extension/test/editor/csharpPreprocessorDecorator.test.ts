@@ -199,4 +199,73 @@ describe('csharpPreprocessorDecorator', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('stops ProjectSettings.asset section at same/lower indent, matches forward-slash .csproj paths, and ignores #if inside verbatim/raw strings and comments', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'unitysense-csreg-'));
+    try {
+      fs.mkdirSync(path.join(tmpRoot, 'ProjectSettings'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpRoot, 'ProjectSettings', 'ProjectSettings.asset'),
+        [
+          'PlayerSettings:',
+          '  scriptingDefineSymbols:',
+          '    1: VALID_PS_DEFINE',
+          '  productName: MyGame',
+          '  companyName: MyStudio',
+        ].join('\n'),
+        'utf8',
+      );
+      const psDefines = collectCSharpProjectDefines(tmpRoot);
+      assert.equal(psDefines.has('VALID_PS_DEFINE'), true);
+      assert.equal(psDefines.has('MyGame'), false);
+      assert.equal(psDefines.has('MyStudio'), false);
+
+      // Forward-slash .csproj Include path (macOS/Linux style)
+      fs.mkdirSync(path.join(tmpRoot, 'Assets', 'Scripts'), { recursive: true });
+      const scriptPath = path.join(tmpRoot, 'Assets', 'Scripts', 'UnixStyle.cs');
+      fs.writeFileSync(scriptPath, 'class UnixStyle {}', 'utf8');
+      fs.writeFileSync(
+        path.join(tmpRoot, 'Assembly-CSharp.csproj'),
+        [
+          '<Project>',
+          '  <PropertyGroup><DefineConstants>CSPROJ_UNIX_DEFINE</DefineConstants></PropertyGroup>',
+          '  <ItemGroup><Compile Include="Assets/Scripts/UnixStyle.cs" /></ItemGroup>',
+          '</Project>',
+        ].join('\n'),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpRoot, 'Assembly-CSharp-Editor.csproj'),
+        '<Project><PropertyGroup><DefineConstants>WRONG_EDITOR_DEFINE</DefineConstants></PropertyGroup></Project>',
+        'utf8',
+      );
+
+      const csprojDefines = collectCSharpProjectDefines(tmpRoot, scriptPath);
+      assert.equal(csprojDefines.has('CSPROJ_UNIX_DEFINE'), true);
+      assert.equal(csprojDefines.has('WRONG_EDITOR_DEFINE'), false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+
+    const codeWithStringDirectives = [
+      'public class StringDirectives {',
+      '  string s = @"',
+      '#if false',
+      'should stay active',
+      '#endif',
+      '";',
+      '  string r = """',
+      '#if false',
+      'raw string line',
+      '#endif',
+      '""";',
+      '  /* block comment',
+      '#if false',
+      'commented out',
+      '#endif',
+      '  */',
+      '}',
+    ].join('\n');
+    assert.deepEqual(evaluateCSharpInactiveRanges(codeWithStringDirectives), []);
+  });
 });

@@ -7,6 +7,9 @@ import type {
   UnityApiTypeEntry,
   UnityEventFunction,
 } from '../contracts/index.ts';
+import { maskCSharpCommentsAndStrings } from '../core/csharpLexer.ts';
+
+export { maskCSharpCommentsAndStrings };
 
 export interface ClassContextInfo {
   className: string;
@@ -76,271 +79,6 @@ export function shortenCSharpType(fullType: string): string {
   if (map[fullType]) return map[fullType];
   const lastDot = fullType.lastIndexOf('.');
   return lastDot >= 0 ? fullType.slice(lastDot + 1) : fullType;
-}
-
-export function maskCSharpCommentsAndStrings(source: string): string {
-  const out: string[] = [];
-  let i = 0;
-  const n = source.length;
-
-  const pushMasked = (count: number): void => {
-    for (let k = 0; k < count && i < n; k++) {
-      const c = source[i];
-      out.push(c === '\n' || c === '\r' ? c : ' ');
-      i++;
-    }
-  };
-
-  const maskCharLiteral = (): void => {
-    pushMasked(1);
-    while (i < n) {
-      if (source[i] === '\n' || source[i] === '\r') {
-        break;
-      }
-      if (source[i] === '\\' && i + 1 < n) {
-        if (source[i + 1] === '\n' || source[i + 1] === '\r') {
-          break;
-        }
-        pushMasked(2);
-        continue;
-      }
-      if (source[i] === "'") {
-        pushMasked(1);
-        break;
-      }
-      pushMasked(1);
-    }
-  };
-
-  const maskNormalString = (): void => {
-    pushMasked(1);
-    while (i < n) {
-      if (source[i] === '\\' && i + 1 < n) {
-        pushMasked(2);
-        continue;
-      }
-      if (source[i] === '"') {
-        pushMasked(1);
-        break;
-      }
-      pushMasked(1);
-    }
-  };
-
-  const maskVerbatimString = (): void => {
-    pushMasked(2);
-    while (i < n) {
-      if (source[i] === '"' && source[i + 1] === '"') {
-        pushMasked(2);
-        continue;
-      }
-      if (source[i] === '"') {
-        pushMasked(1);
-        break;
-      }
-      pushMasked(1);
-    }
-  };
-
-  const maskInterpolationHole = (closingBraceCount: number): void => {
-    let innerBraceDepth = 0;
-    while (i < n) {
-      if (innerBraceDepth === 0 && source[i] === '}') {
-        let closeRun = 0;
-        while (closeRun < closingBraceCount && source[i + closeRun] === '}') {
-          closeRun++;
-        }
-        if (closeRun === closingBraceCount) {
-          pushMasked(closingBraceCount);
-          return;
-        }
-      }
-      if (source[i] === '\\' && (source[i + 1] === '"' || source[i + 1] === "'")) {
-        pushMasked(2);
-        continue;
-      }
-      if (tryMaskCommentOrLiteral()) {
-        continue;
-      }
-      if (source[i] === '{') {
-        innerBraceDepth++;
-        pushMasked(1);
-        continue;
-      }
-      if (source[i] === '}' && innerBraceDepth > 0) {
-        innerBraceDepth--;
-        pushMasked(1);
-        continue;
-      }
-      pushMasked(1);
-    }
-  };
-
-  const maskInterpolatedString = (): void => {
-    pushMasked(2);
-    while (i < n) {
-      if (source[i] === '\\' && i + 1 < n) {
-        pushMasked(2);
-        continue;
-      }
-      if (source[i] === '"') {
-        pushMasked(1);
-        break;
-      }
-      if (source[i] === '{') {
-        if (source[i + 1] === '{') {
-          pushMasked(2);
-          continue;
-        }
-        pushMasked(1);
-        maskInterpolationHole(1);
-        continue;
-      }
-      pushMasked(1);
-    }
-  };
-
-  const maskVerbatimInterpolatedString = (): void => {
-    pushMasked(3);
-    while (i < n) {
-      if (source[i] === '"' && source[i + 1] === '"') {
-        pushMasked(2);
-        continue;
-      }
-      if (source[i] === '"') {
-        pushMasked(1);
-        break;
-      }
-      if (source[i] === '{') {
-        if (source[i + 1] === '{') {
-          pushMasked(2);
-          continue;
-        }
-        pushMasked(1);
-        maskInterpolationHole(1);
-        continue;
-      }
-      pushMasked(1);
-    }
-  };
-
-  const maskRawString = (dollarCount: number, quoteCount: number): void => {
-    pushMasked(dollarCount + quoteCount);
-    while (i < n) {
-      if (source[i] === '"') {
-        let runLen = 0;
-        while (source[i + runLen] === '"') {
-          runLen++;
-        }
-        pushMasked(runLen);
-        if (runLen >= quoteCount) {
-          break;
-        }
-        continue;
-      }
-      if (dollarCount > 0 && source[i] === '{') {
-        let openRun = 0;
-        while (source[i + openRun] === '{') {
-          openRun++;
-        }
-        if (openRun < dollarCount) {
-          pushMasked(openRun);
-          continue;
-        }
-        pushMasked(openRun);
-        maskInterpolationHole(dollarCount);
-        continue;
-      }
-      pushMasked(1);
-    }
-  };
-
-  const tryMaskCommentOrLiteral = (): boolean => {
-    const ch = source[i];
-    const next = source[i + 1];
-    if ((i === 0 || source[i - 1] === '\n') && (ch === ' ' || ch === '\t' || ch === '#')) {
-      let k = i;
-      while (k < n && (source[k] === ' ' || source[k] === '\t')) {
-        k++;
-      }
-      if (source[k] === '#') {
-        const rest = source.slice(k, Math.min(n, k + 32));
-        if (/^#\s*(?:region|endregion|error|warning|pragma|line|nullable)\b/.test(rest)) {
-          while (i < n && source[i] !== '\n' && source[i] !== '\r') {
-            pushMasked(1);
-          }
-          return true;
-        }
-      }
-    }
-    if (ch === '/' && next === '/') {
-      pushMasked(2);
-      while (i < n && source[i] !== '\n') {
-        pushMasked(1);
-      }
-      return true;
-    }
-    if (ch === '/' && next === '*') {
-      pushMasked(2);
-      while (i < n) {
-        if (source[i] === '*' && source[i + 1] === '/') {
-          pushMasked(2);
-          break;
-        }
-        pushMasked(1);
-      }
-      return true;
-    }
-
-    let dollarCount = 0;
-    while (i + dollarCount < n && source[i + dollarCount] === '$') {
-      dollarCount++;
-    }
-    if (source[i + dollarCount] === '"') {
-      let quoteCount = 0;
-      while (i + dollarCount + quoteCount < n && source[i + dollarCount + quoteCount] === '"') {
-        quoteCount++;
-      }
-      if (quoteCount >= 3) {
-        maskRawString(dollarCount, quoteCount);
-        return true;
-      }
-    }
-
-    if (
-      (ch === '@' && next === '$' && source[i + 2] === '"') ||
-      (ch === '$' && next === '@' && source[i + 2] === '"')
-    ) {
-      maskVerbatimInterpolatedString();
-      return true;
-    }
-
-    if (ch === '$' && next === '"') {
-      maskInterpolatedString();
-      return true;
-    }
-    if (ch === '@' && next === '"') {
-      maskVerbatimString();
-      return true;
-    }
-    if (ch === '"') {
-      maskNormalString();
-      return true;
-    }
-    if (ch === "'") {
-      maskCharLiteral();
-      return true;
-    }
-    return false;
-  };
-
-  while (i < n) {
-    if (!tryMaskCommentOrLiteral()) {
-      out.push(source[i]);
-      i++;
-    }
-  }
-  return out.join('');
 }
 
 function skipBalancedDelimited(text: string, start: number, openCh: string, closeCh: string): number {
@@ -643,7 +381,7 @@ export function formatUnityEventMethod(
     signatureOnly?: boolean;
   } = {},
 ): string {
-  const indent = options.indent ?? '    ';
+  const indent = options.indent ?? (options.snippet ? '' : '    ');
   const bodyIndent = `${indent}    `;
   const modifier = resolveMethodModifier(ev, options.ownerFullName, options.explicitAccessModifier);
   const effectiveModifier = options.asAwaitable ? `${modifier} async` : modifier;
@@ -666,7 +404,7 @@ export function formatUnityEventMethod(
       : options.asCoroutine
         ? `${bodyIndent}$0\n${bodyIndent}yield break;`
         : `${bodyIndent}$0`;
-    return `${effectiveModifier} ${returnType} ${ev.name}(${paramsStr})\n{\n${inner}\n}`;
+    return `${indent}${effectiveModifier} ${returnType} ${ev.name}(${paramsStr})\n${indent}{\n${inner}\n${indent}}`;
   }
 
   const inner = options.asAwaitable
@@ -677,22 +415,66 @@ export function formatUnityEventMethod(
   return `${indent}${effectiveModifier} ${returnType} ${ev.name}(${paramsStr})\n${indent}{\n${inner}\n${indent}}`;
 }
 
+function splitTopLevelCommas(text: string): string[] {
+  const parts: string[] = [];
+  let angleDepth = 0;
+  let parenDepth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '<') angleDepth++;
+    else if (ch === '>' && angleDepth > 0) angleDepth--;
+    else if (ch === '(') parenDepth++;
+    else if (ch === ')' && parenDepth > 0) parenDepth--;
+    else if (ch === ',' && angleDepth === 0 && parenDepth === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
 export function extractClassInheritanceFromSource(
   sourceText: string,
   targetMap: Map<string, string[]>,
 ): void {
   const masked = maskCSharpCommentsAndStrings(sourceText);
-  const classRegex = /\bclass\s+([A-Za-z_][A-Za-z0-9_]*)(?:<[^>]+>)?\s*:\s*([^{]+)/g;
+  const classHeaderRegex = /\bclass\s+([A-Za-z_][A-Za-z0-9_]*)/g;
   let m: RegExpExecArray | null;
-  while ((m = classRegex.exec(masked)) !== null) {
+  while ((m = classHeaderRegex.exec(masked)) !== null) {
     const cls = m[1];
-    const bases = m[2]
-      .replace(/\bwhere\b[\s\S]*$/, '')
-      .split(',')
-      .map((s) => s.replace(/<.*>$/, '').trim())
+    let pos = m.index + m[0].length;
+    while (pos < masked.length && /\s/.test(masked[pos])) pos++;
+    if (masked[pos] === '<') {
+      const afterGenerics = skipBalancedDelimited(masked, pos, '<', '>');
+      if (afterGenerics === -1) continue;
+      pos = afterGenerics;
+      while (pos < masked.length && /\s/.test(masked[pos])) pos++;
+    }
+    if (masked[pos] === '(') {
+      const afterCtor = skipBalancedDelimited(masked, pos, '(', ')');
+      if (afterCtor === -1) continue;
+      pos = afterCtor;
+      while (pos < masked.length && /\s/.test(masked[pos])) pos++;
+    }
+    if (masked[pos] !== ':') continue;
+    pos++;
+    const braceIdx = masked.indexOf('{', pos);
+    if (braceIdx === -1) continue;
+    const baseSection = masked.slice(pos, braceIdx).replace(/\bwhere\b[\s\S]*$/, '');
+    const bases = splitTopLevelCommas(baseSection)
+      .map((s) => s.replace(/<[\s\S]*$/, '').replace(/\([\s\S]*$/, '').trim())
       .filter(Boolean);
     if (bases.length > 0) {
-      targetMap.set(cls, bases);
+      const existing = targetMap.get(cls);
+      if (existing) {
+        const merged = new Set(existing);
+        for (const b of bases) merged.add(b);
+        targetMap.set(cls, [...merged]);
+      } else {
+        targetMap.set(cls, bases);
+      }
     }
   }
 }

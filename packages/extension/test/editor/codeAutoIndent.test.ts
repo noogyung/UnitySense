@@ -587,4 +587,50 @@ describe('codeAutoIndent', () => {
 
     assert.equal(autoIndentText(raw, 'csharp', { tabSize: 4, insertSpaces: true }), expected);
   });
+
+  it('handles multi-line interpolated strings ($"...", $@"...", verbatim in hole) and multi-line attributes without over-indenting', () => {
+    const raw = [
+      'public class MultiLineInterpAndAttr',
+      '{',
+      '[Tooltip(',
+      '"text"',
+      ')]',
+      'public float speed;',
+      'void Run()',
+      '{',
+      'var a = $"Hello {',
+      'GetName("world")',
+      '}!";',
+      'var b = $@"Hello {',
+      'GetName(@"ver""batim")',
+      '}!";',
+      'int after = 1;',
+      '}',
+      '}',
+    ].join('\n');
+
+    const expected = [
+      'public class MultiLineInterpAndAttr',
+      '{',
+      '    [Tooltip(',
+      '        "text"',
+      '    )]',
+      '    public float speed;',
+      '    void Run()',
+      '    {',
+      '        var a = $"Hello {',
+      '            GetName("world")',
+      '        }!";',
+      '        var b = $@"Hello {',
+      '            GetName(@"ver""batim")',
+      '        }!";',
+      '        int after = 1;',
+      '    }',
+      '}',
+    ].join('\n');
+
+    const indented = autoIndentText(raw, 'csharp', { tabSize: 4, insertSpaces: true });
+    assert.equal(indented, expected);
+    assert.equal(autoIndentText(indented, 'csharp', { tabSize: 4, insertSpaces: true }), indented);
+  });
 });

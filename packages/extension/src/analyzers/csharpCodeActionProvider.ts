@@ -19,7 +19,14 @@ function escapeRegExp(value: string): string {
 
 type MethodBodyStart =
   | { kind: 'block'; openLine: number; openCol: number; sameLineCloseCol?: number }
-  | { kind: 'expression'; arrowLine: number; arrowCol: number; semiLine: number; semiCol: number };
+  | {
+      kind: 'expression';
+      arrowLine: number;
+      arrowCol: number;
+      semiLine: number;
+      semiCol: number;
+      isNonVoid?: boolean;
+    };
 
 function toPascalIdentifier(raw: string, suffix: string): string {
   const cleaned = raw.replace(/^_+/, '').replace(/[^A-Za-z0-9]/g, '');
@@ -72,12 +79,14 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
     const classCtx = findEnclosingClassContext(text, offset);
 
     if (classCtx) {
+      const targetCharIdx = range.start.character;
       const cacheAction = this.tryBuildCacheComponentAction(
         document,
         lines,
         maskedLines,
         maskedText,
         targetLineIdx,
+        targetCharIdx,
         maskedLine,
         classCtx,
       );
@@ -89,6 +98,7 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
         maskedLines,
         maskedText,
         targetLineIdx,
+        targetCharIdx,
         maskedLine,
         classCtx,
         context,
@@ -130,11 +140,12 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
     maskedLines: string[],
     maskedText: string,
     lineIdx: number,
+    charIdx: number,
     maskedLine: string,
     classCtx: NonNullable<ReturnType<typeof findEnclosingClassContext>>,
   ): vscode.CodeAction | null {
     // Only offer inside performance-critical lifecycle methods and on this/gameObject/transform/implicit receiver
-    const enclosingMethod = this.findEnclosingMethodName(maskedLines, lineIdx);
+    const enclosingMethod = this.findEnclosingMethodName(maskedLines, lineIdx, charIdx);
     if (!enclosingMethod || !PERF_CRITICAL_METHOD_NAMES.has(enclosingMethod)) {
       return null;
     }
@@ -158,6 +169,7 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
       ? callMethod.slice('GetComponent'.length)
       : '';
     const fieldName = this.resolveCacheFieldName(
+      document,
       lines,
       maskedLines,
       maskedText,
@@ -189,11 +201,12 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
     maskedLines: string[],
     maskedText: string,
     lineIdx: number,
+    charIdx: number,
     maskedLine: string,
     classCtx: NonNullable<ReturnType<typeof findEnclosingClassContext>>,
     context?: vscode.CodeActionContext,
   ): vscode.CodeAction | null {
-    const enclosingMethod = this.findEnclosingMethodName(maskedLines, lineIdx);
+    const enclosingMethod = this.findEnclosingMethodName(maskedLines, lineIdx, charIdx);
     if (enclosingMethod === 'Awake') {
       return null;
     }
@@ -284,6 +297,7 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
   }
 
   private resolveCacheFieldName(
+    document: vscode.TextDocument,
     lines: string[],
     maskedLines: string[],
     maskedText: string,
@@ -293,20 +307,18 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
     initExpression: string,
   ): string {
     const maskedClassBody = maskedText.slice(classCtx.classOpenBraceOffset + 1, classCtx.classCloseBraceOffset);
-    const classStartLine = lines
-      .slice(0, maskedText.slice(0, classCtx.classOpenBraceOffset).split('\n').length)
-      .length - 1;
-    const classEndLine = maskedText.slice(0, classCtx.classCloseBraceOffset).split('\n').length - 1;
+    const classStartPos = document.positionAt(classCtx.classOpenBraceOffset);
+    const classEndPos = document.positionAt(classCtx.classCloseBraceOffset);
     const awakeBody = this.findMethodBodyStart(
       lines,
       maskedLines,
-      classStartLine,
-      new vscode.Position(classEndLine, 0),
+      classStartPos,
+      classEndPos,
       'Awake',
     );
     const awakeBodyText =
       awakeBody !== null
-        ? this.extractMethodBodyText(lines, maskedLines, awakeBody, new vscode.Position(classEndLine, 0))
+        ? this.extractMethodBodyText(lines, maskedLines, awakeBody, classEndPos)
         : null;
     const normalizedInit = initExpression.replace(/\s+/g, '');
 
@@ -361,7 +373,11 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
     const { replacements, fieldType, fieldName, initExpression } = opts;
     const classStartPos = document.positionAt(classCtx.classOpenBraceOffset);
     const classEndPos = document.positionAt(classCtx.classCloseBraceOffset);
-    const classStartLine = classStartPos.line;
+    const isSingleLineClass = classStartPos.line === classEndPos.line;
+    const classBodyInsertPos = isSingleLineClass
+      ? new vscode.Position(classStartPos.line, classStartPos.character + 1)
+      : new vscode.Position(classStartPos.line + 1, 0);
+    const classBodyInsertPrefix = isSingleLineClass ? '\n' : '';
     const indent = '    ';
     const edit = new vscode.WorkspaceEdit();
 
@@ -369,12 +385,12 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
     if (!this.hasClassMemberFieldDeclaration(maskedClassBody, fieldName)) {
       edit.insert(
         document.uri,
-        new vscode.Position(classStartLine + 1, 0),
-        `${indent}private ${fieldType} ${fieldName};\n`,
+        classBodyInsertPos,
+        `${classBodyInsertPrefix}${indent}private ${fieldType} ${fieldName};\n`,
       );
     }
 
-    const awakeBody = this.findMethodBodyStart(lines, maskedLines, classStartLine, classEndPos, 'Awake');
+    const awakeBody = this.findMethodBodyStart(lines, maskedLines, classStartPos, classEndPos, 'Awake');
     if (awakeBody !== null) {
       const awakeBodyText = this.extractMethodBodyText(lines, maskedLines, awakeBody, classEndPos);
       const alreadyAssigned = new RegExp(`\\b${escapeRegExp(fieldName)}\\s*=(?!=)`).test(awakeBodyText);
@@ -388,8 +404,9 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
             awakeBody.semiCol,
           ).trim();
           const methodIndent = /^(\s*)/.exec(lines[awakeBody.arrowLine] ?? '')?.[1] ?? indent;
+          const stmtPrefix = awakeBody.isNonVoid ? 'return ' : '';
           const exprBlock = rawExpr
-            ? `{\n${methodIndent}${indent}${fieldName} = ${initExpression};\n${methodIndent}${indent}${rawExpr};\n${methodIndent}}`
+            ? `{\n${methodIndent}${indent}${fieldName} = ${initExpression};\n${methodIndent}${indent}${stmtPrefix}${rawExpr};\n${methodIndent}}`
             : `{\n${methodIndent}${indent}${fieldName} = ${initExpression};\n${methodIndent}}`;
           edit.replace(
             document.uri,
@@ -419,7 +436,7 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
     } else {
       edit.insert(
         document.uri,
-        new vscode.Position(classStartLine + 1, 0),
+        classBodyInsertPos,
         `\n${indent}private void Awake()\n${indent}{\n${indent}${indent}${fieldName} = ${initExpression};\n${indent}}\n`,
       );
     }
@@ -629,7 +646,9 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
     }
 
     const baseFieldName = toPascalIdentifier(keyName, suffix);
-    const classStartLine = document.positionAt(classCtx.classOpenBraceOffset).line;
+    const classStartPos = document.positionAt(classCtx.classOpenBraceOffset);
+    const classEndPos = document.positionAt(classCtx.classCloseBraceOffset);
+    const isSingleLineClass = classStartPos.line === classEndPos.line;
     const maskedClassBody = maskedText.slice(classCtx.classOpenBraceOffset + 1, classCtx.classCloseBraceOffset);
     const rawClassBody = text.slice(classCtx.classOpenBraceOffset + 1, classCtx.classCloseBraceOffset);
     const normalizedFactory = hashFactory.replace(/\s+/g, '');
@@ -663,10 +682,14 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
     const edit = new vscode.WorkspaceEdit();
 
     if (shouldInsertField) {
+      const insertPos = isSingleLineClass
+        ? new vscode.Position(classStartPos.line, classStartPos.character + 1)
+        : new vscode.Position(classStartPos.line + 1, 0);
+      const prefix = isSingleLineClass ? '\n' : '';
       edit.insert(
         document.uri,
-        new vscode.Position(classStartLine + 1, 0),
-        `    private static readonly int ${fieldName} = ${hashFactory};\n`,
+        insertPos,
+        `${prefix}    private static readonly int ${fieldName} = ${hashFactory};\n`,
       );
     }
 
@@ -771,7 +794,7 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
     return act;
   }
 
-  private findEnclosingMethodName(maskedLines: string[], lineIdx: number): string | null {
+  private findEnclosingMethodName(maskedLines: string[], lineIdx: number, startCol?: number): string | null {
     const controlFlowKeywords = new Set([
       'if',
       'else',
@@ -800,13 +823,32 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
     let braceBalance = 0;
     for (let i = lineIdx; i >= 0; i--) {
       const clean = maskedLines[i] ?? '';
-      for (let k = clean.length - 1; k >= 0; k--) {
+      const initialK =
+        i === lineIdx && startCol !== undefined
+          ? Math.min(clean.length - 1, startCol - 1)
+          : clean.length - 1;
+      for (let k = initialK; k >= 0; k--) {
         if (clean[k] === '}') braceBalance++;
         else if (clean[k] === '{') {
           braceBalance--;
           if (braceBalance < 0) {
-            const beforeBrace = clean.slice(0, k).trim();
-            const headerCandidate = beforeBrace.length > 0 ? beforeBrace : (maskedLines[i - 1] ?? '').trim();
+            const rawBeforeBrace = clean.slice(0, k);
+            const lastSep = Math.max(
+              rawBeforeBrace.lastIndexOf('{'),
+              rawBeforeBrace.lastIndexOf(';'),
+              rawBeforeBrace.lastIndexOf('}'),
+            );
+            const beforeBrace = (lastSep >= 0 ? rawBeforeBrace.slice(lastSep + 1) : rawBeforeBrace).trim();
+            let headerCandidate = beforeBrace;
+            if (headerCandidate.length === 0) {
+              for (let prev = i - 1; prev >= 0; prev--) {
+                const trimmedPrev = (maskedLines[prev] ?? '').trim();
+                if (trimmedPrev.length > 0) {
+                  headerCandidate = trimmedPrev;
+                  break;
+                }
+              }
+            }
             if (/\b(?:class|struct|interface|enum|namespace)\b/.test(headerCandidate)) {
               // Check if lineIdx is inside a class-level expression-bodied method (`void Awake() => ...;`)
               const memberParts: string[] = [];
@@ -844,111 +886,132 @@ export class UnityCSharpCodeActionProvider implements vscode.CodeActionProvider 
   private findMethodBodyStart(
     lines: string[],
     maskedLines: string[],
-    startLine: number,
+    startPos: vscode.Position,
     endPos: vscode.Position,
     methodName: string,
   ): MethodBodyStart | null {
     void lines;
-    const re = new RegExp(`\\b(?:void|Awaitable)\\s+${methodName}\\s*\\(`);
+    const re = new RegExp(`\\b(void|Awaitable)\\s+${methodName}\\s*\\(`, 'g');
     const maxLine = Math.min(endPos.line, maskedLines.length - 1);
-    for (let i = startLine; i <= maxLine; i++) {
+    let classBraceDepth = 1;
+
+    for (let i = startPos.line; i <= maxLine; i++) {
       const candidateLine =
         i === endPos.line ? (maskedLines[i] ?? '').slice(0, endPos.character) : (maskedLines[i] ?? '');
-      const m = re.exec(candidateLine);
-      if (!m) continue;
+      const scanStartCol = i === startPos.line ? startPos.character + 1 : 0;
 
-      let parenDepth = 0;
-      let angleDepth = 0;
-      let foundParen = false;
-      let aborted = false;
+      // Compute brace depth at each column of candidateLine starting at scanStartCol
+      const depthAtCol = new Int32Array(candidateLine.length);
+      for (let col = scanStartCol; col < candidateLine.length; col++) {
+        depthAtCol[col] = classBraceDepth;
+        const ch = candidateLine[col];
+        if (ch === '{') classBraceDepth++;
+        else if (ch === '}') {
+          classBraceDepth--;
+          if (classBraceDepth <= 0) break;
+        }
+      }
 
-      for (let j = i; j <= maxLine && !aborted; j++) {
-        const lineStr =
-          j === endPos.line ? (maskedLines[j] ?? '').slice(0, endPos.character) : (maskedLines[j] ?? '');
-        const startCol = j === i ? m.index + m[0].length - 1 : 0;
+      re.lastIndex = scanStartCol;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(candidateLine)) !== null) {
+        if (depthAtCol[m.index] !== 1) continue;
+        const isNonVoid = m[1] !== 'void';
 
-        for (let c = startCol; c < lineStr.length; c++) {
-          const ch = lineStr[c];
-          if (!foundParen || parenDepth > 0 || angleDepth > 0) {
-            if (ch === '(') {
-              foundParen = true;
-              parenDepth++;
-            } else if (ch === ')') {
-              parenDepth = Math.max(0, parenDepth - 1);
-            } else if (ch === '<') {
-              angleDepth++;
-            } else if (ch === '>' && angleDepth > 0) {
-              angleDepth--;
-            } else if (ch === ';' || ch === '{' || ch === '}') {
+        let parenDepth = 0;
+        let foundParen = false;
+        let aborted = false;
+
+        for (let j = i; j <= maxLine && !aborted; j++) {
+          const lineStr =
+            j === endPos.line ? (maskedLines[j] ?? '').slice(0, endPos.character) : (maskedLines[j] ?? '');
+          const startCol = j === i ? m.index + m[0].length - 1 : 0;
+
+          for (let c = startCol; c < lineStr.length; c++) {
+            const ch = lineStr[c];
+            if (!foundParen || parenDepth > 0) {
+              if (ch === '(') {
+                foundParen = true;
+                parenDepth++;
+              } else if (ch === ')') {
+                parenDepth = Math.max(0, parenDepth - 1);
+              } else if (foundParen && !/\s/.test(ch)) {
+                aborted = true;
+                break;
+              } else if (ch === ';' || ch === '{' || ch === '}') {
+                aborted = true;
+                break;
+              }
+              continue;
+            }
+
+            if (ch === ';' || ch === '}') {
               aborted = true;
               break;
             }
-            continue;
-          }
 
-          if (ch === ';' || ch === '}') {
-            aborted = true;
-            break;
-          }
-
-          if (ch === '{') {
-            let depth = 1;
-            let sameLineCloseCol: number | undefined;
-            for (let k = c + 1; k < lineStr.length; k++) {
-              if (lineStr[k] === '{') depth++;
-              else if (lineStr[k] === '}') {
-                depth--;
-                if (depth === 0) {
-                  sameLineCloseCol = k;
-                  break;
-                }
-              }
-            }
-            return { kind: 'block', openLine: j, openCol: c, sameLineCloseCol };
-          }
-
-          if (ch === '=' && lineStr[c + 1] === '>') {
-            let exprParenDepth = 0;
-            let exprBraceDepth = 0;
-            let exprBracketDepth = 0;
-            for (let sLine = j; sLine <= maxLine; sLine++) {
-              const exprLineStr =
-                sLine === endPos.line
-                  ? (maskedLines[sLine] ?? '').slice(0, endPos.character)
-                  : (maskedLines[sLine] ?? '');
-              const exprStartCol = sLine === j ? c + 2 : 0;
-              for (let sCol = exprStartCol; sCol < exprLineStr.length; sCol++) {
-                const ec = exprLineStr[sCol];
-                if (ec === '(') exprParenDepth++;
-                else if (ec === ')') exprParenDepth = Math.max(0, exprParenDepth - 1);
-                else if (ec === '{') exprBraceDepth++;
-                else if (ec === '}') {
-                  exprBraceDepth--;
-                  if (exprBraceDepth < 0) {
-                    return null;
+            if (ch === '{') {
+              let depth = 1;
+              let sameLineCloseCol: number | undefined;
+              for (let k = c + 1; k < lineStr.length; k++) {
+                if (lineStr[k] === '{') depth++;
+                else if (lineStr[k] === '}') {
+                  depth--;
+                  if (depth === 0) {
+                    sameLineCloseCol = k;
+                    break;
                   }
-                } else if (ec === '[') exprBracketDepth++;
-                else if (ec === ']') exprBracketDepth = Math.max(0, exprBracketDepth - 1);
-                else if (
-                  ec === ';' &&
-                  exprParenDepth === 0 &&
-                  exprBraceDepth === 0 &&
-                  exprBracketDepth === 0
-                ) {
-                  return {
-                    kind: 'expression',
-                    arrowLine: j,
-                    arrowCol: c,
-                    semiLine: sLine,
-                    semiCol: sCol,
-                  };
                 }
               }
+              return { kind: 'block', openLine: j, openCol: c, sameLineCloseCol };
             }
-            return null;
+
+            if (ch === '=' && lineStr[c + 1] === '>') {
+              let exprParenDepth = 0;
+              let exprBraceDepth = 0;
+              let exprBracketDepth = 0;
+              for (let sLine = j; sLine <= maxLine; sLine++) {
+                const exprLineStr =
+                  sLine === endPos.line
+                    ? (maskedLines[sLine] ?? '').slice(0, endPos.character)
+                    : (maskedLines[sLine] ?? '');
+                const exprStartCol = sLine === j ? c + 2 : 0;
+                for (let sCol = exprStartCol; sCol < exprLineStr.length; sCol++) {
+                  const ec = exprLineStr[sCol];
+                  if (ec === '(') exprParenDepth++;
+                  else if (ec === ')') exprParenDepth = Math.max(0, exprParenDepth - 1);
+                  else if (ec === '{') exprBraceDepth++;
+                  else if (ec === '}') {
+                    exprBraceDepth--;
+                    if (exprBraceDepth < 0) {
+                      return null;
+                    }
+                  } else if (ec === '[') exprBracketDepth++;
+                  else if (ec === ']') exprBracketDepth = Math.max(0, exprBracketDepth - 1);
+                  else if (
+                    ec === ';' &&
+                    exprParenDepth === 0 &&
+                    exprBraceDepth === 0 &&
+                    exprBracketDepth === 0
+                  ) {
+                    return {
+                      kind: 'expression',
+                      arrowLine: j,
+                      arrowCol: c,
+                      semiLine: sLine,
+                      semiCol: sCol,
+                      isNonVoid,
+                    };
+                  }
+                }
+              }
+              return null;
+            }
           }
         }
       }
+
+      if (classBraceDepth <= 0) break;
     }
     return null;
   }

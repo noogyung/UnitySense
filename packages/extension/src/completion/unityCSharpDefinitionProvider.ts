@@ -355,6 +355,64 @@ export class UnityCSharpDefinitionProvider
     return undefined;
   }
 
+  private findMemberInTypeBlock(
+    maskedLines: string[],
+    uri: vscode.Uri,
+    typeRe: RegExp,
+    memberRe: RegExp | undefined,
+  ): vscode.Location | undefined {
+    for (let i = 0; i < maskedLines.length; i++) {
+      const tm = typeRe.exec(maskedLines[i]);
+      if (!tm || !tm[1]) continue;
+      if (!memberRe) {
+        const col = maskedLines[i].indexOf(tm[1], tm.index);
+        return new vscode.Location(uri, new vscode.Range(i, col, i, col + tm[1].length));
+      }
+
+      // Locate opening brace of this type declaration
+      let openLine = -1;
+      let openCol = -1;
+      for (let k = i; k < maskedLines.length; k++) {
+        const ln = maskedLines[k];
+        const startCol = k === i ? tm.index + tm[0].length : 0;
+        const braceIdx = ln.indexOf('{', startCol);
+        if (braceIdx !== -1) {
+          openLine = k;
+          openCol = braceIdx;
+          break;
+        }
+        if (ln.indexOf(';', startCol) !== -1) break;
+      }
+      if (openLine === -1) continue;
+
+      let braceDepth = 0;
+      for (let j = openLine; j < maskedLines.length; j++) {
+        const ln = maskedLines[j];
+        if (!/^\s*#/.test(ln)) {
+          const mm = memberRe.exec(ln);
+          if (mm && mm[1]) {
+            const col = ln.indexOf(mm[1], mm.index);
+            if (col >= 0) {
+              return new vscode.Location(uri, new vscode.Range(j, col, j, col + mm[1].length));
+            }
+          }
+        }
+        const scanStart = j === openLine ? openCol : 0;
+        for (let c = scanStart; c < ln.length; c++) {
+          if (ln[c] === '{') braceDepth++;
+          else if (ln[c] === '}') {
+            braceDepth--;
+            if (braceDepth <= 0) {
+              j = maskedLines.length;
+              break;
+            }
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+
   private findSameFileDeclarationLocation(
     document: vscode.TextDocument,
     text: string,
@@ -365,15 +423,18 @@ export class UnityCSharpDefinitionProvider
     const escaped = escapeRegex(word);
 
     if (receiver && receiver !== 'this') {
-      const classMatch = new RegExp(
-        `\\b(?:class|struct|interface|enum|record)\\s+${escapeRegex(receiver)}\\b`,
-      ).exec(maskedLines.join('\n'));
-      if (!classMatch) return undefined;
+      const typeRe = new RegExp(
+        `\\b(?:class|struct|interface|enum|record)\\s+(${escapeRegex(receiver)})\\b`,
+      );
+      const memberRe = new RegExp(
+        `\\b(?:void|bool|byte|sbyte|char|decimal|double|float|int|uint|long|ulong|short|ushort|object|string|var|(?!(?:return|await|new)\\b)[A-Za-z_][A-Za-z0-9_<>,.\\[\\]?]*)\\s+(${escaped})\\s*(?:\\(|=|;|\\{|$)`,
+      );
+      return this.findMemberInTypeBlock(maskedLines, document.uri, typeRe, memberRe);
     }
 
     const patterns = [
       new RegExp(`\\b(?:class|struct|interface|enum|record)\\s+(${escaped})\\b`),
-      new RegExp(`\\b(?:void|bool|byte|sbyte|char|decimal|double|float|int|uint|long|ulong|short|ushort|object|string|var|[A-Za-z_][A-Za-z0-9_<>,.\\[\\]?]*)\\s+(${escaped})\\s*(?:\\(|=|;|\\{|$)`),
+      new RegExp(`\\b(?:void|bool|byte|sbyte|char|decimal|double|float|int|uint|long|ulong|short|ushort|object|string|var|(?!(?:return|await|new)\\b)[A-Za-z_][A-Za-z0-9_<>,.\\[\\]?]*)\\s+(${escaped})\\s*(?:\\(|=|;|\\{|$)`),
       new RegExp(`\\b(?:event)\\s+[A-Za-z_][A-Za-z0-9_<>,.\\[\\]?]*\\s+(${escaped})\\b`),
     ];
 
@@ -501,7 +562,7 @@ export class UnityCSharpDefinitionProvider
     );
     const memberRe = receiver
       ? new RegExp(
-          `\\b(?:void|bool|byte|sbyte|char|decimal|double|float|int|uint|long|ulong|short|ushort|object|string|[A-Za-z_][A-Za-z0-9_<>,.\\[\\]?]*)\\s+(${escapeRegex(word)})\\s*(?:\\(|=|;|\\{|$)`,
+          `\\b(?:void|bool|byte|sbyte|char|decimal|double|float|int|uint|long|ulong|short|ushort|object|string|(?!(?:return|await|new)\\b)[A-Za-z_][A-Za-z0-9_<>,.\\[\\]?]*)\\s+(${escapeRegex(word)})\\s*(?:\\(|=|;|\\{|$)`,
         )
       : undefined;
 
@@ -514,27 +575,13 @@ export class UnityCSharpDefinitionProvider
           continue;
         }
         const maskedLines = maskCSharpCommentsAndStrings(content).split(/\r?\n/);
-        for (let i = 0; i < maskedLines.length; i++) {
-          const tm = typeRe.exec(maskedLines[i]);
-          if (!tm || !tm[1]) continue;
-          if (!memberRe) {
-            const col = maskedLines[i].indexOf(tm[1], tm.index);
-            return new vscode.Location(
-              vscode.Uri.file(csFile),
-              new vscode.Range(i, col, i, col + tm[1].length),
-            );
-          }
-          for (let j = i + 1; j < maskedLines.length; j++) {
-            const mm = memberRe.exec(maskedLines[j]);
-            if (mm && mm[1]) {
-              const col = maskedLines[j].indexOf(mm[1], mm.index);
-              return new vscode.Location(
-                vscode.Uri.file(csFile),
-                new vscode.Range(j, col, j, col + mm[1].length),
-              );
-            }
-          }
-        }
+        const loc = this.findMemberInTypeBlock(
+          maskedLines,
+          vscode.Uri.file(csFile),
+          typeRe,
+          memberRe,
+        );
+        if (loc) return loc;
       }
       return undefined;
     };

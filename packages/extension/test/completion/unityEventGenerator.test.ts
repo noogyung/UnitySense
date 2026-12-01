@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import * as vscode from 'vscode';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  extractClassInheritanceFromSource,
   findEnclosingClassContext,
+  formatUnityEventMethod,
   maskCSharpCommentsAndStrings,
   registerGenerateEventFunctionsCommand,
   UnityEventCompletionProvider,
@@ -440,5 +442,41 @@ public class FieldTyping : MonoBehaviour
     expect(
       provider.provideCompletionItems(badDoc, badDoc.positionAt(badOffset), undefined, triggerContext),
     ).toBeUndefined();
+  });
+
+  it('handles unclosed single-line strings in lexer, C# 12 primary ctors, partial inheritance merging, and snippet indentation', () => {
+    // 1. Unclosed single-line " and $" terminate at newline without masking subsequent code
+    const unclosedSample = [
+      'public class TypingStrings : MonoBehaviour',
+      '{',
+      '    void Foo() { var a = "unclosed',
+      '                 var b = $"unclosed {x}',
+      '    private void Start() {}',
+      '}',
+    ].join('\n');
+    const maskedUnclosed = maskCSharpCommentsAndStrings(unclosedSample);
+    expect(maskedUnclosed).toContain('private void Start() {}');
+
+    // 2. extractClassInheritanceFromSource: C# 12 primary ctors, partial merging, generic commas
+    const inheritMap = new Map<string, string[]>();
+    extractClassInheritanceFromSource(
+      [
+        'public partial class Hero(int hp, string name) : GenericBase<int, string>(hp), IFirst {}',
+        'public partial class Hero : ISecond, IThird<int, bool> {}',
+      ].join('\n'),
+      inheritMap,
+    );
+    expect(inheritMap.get('Hero')).toEqual(['GenericBase', 'IFirst', 'ISecond', 'IThird']);
+
+    // 3. formatUnityEventMethod with snippet: true does not double-indent body
+    const startEv = {
+      name: 'Start',
+      returnType: 'System.Void',
+      parameters: [],
+      description: 'Start',
+      supportsCoroutine: true,
+    };
+    const snippetText = formatUnityEventMethod(startEv, { snippet: true });
+    expect(snippetText).toBe('private void Start()\n{\n    $0\n}');
   });
 });

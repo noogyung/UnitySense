@@ -684,4 +684,38 @@ describe('Unity Ecosystem Features (Asmdef, UI Toolkit, Editor Integration)', ()
     expect(watcher.getCache().tags).not.toContain('Boss');
     watcher.dispose();
   });
+
+  it('preserves JSONC launch.json when comments contain brackets/quotes and strings contain http:// URLs', () => {
+    const root = createTempProject();
+    fs.mkdirSync(path.join(root, '.vscode'), { recursive: true });
+    const launchPath = path.join(root, '.vscode', 'launch.json');
+    const jsonc = [
+      '{',
+      '  // "configurations": [ ignored in comment',
+      '  "version": "0.2.0",',
+      '  "configurations": [',
+      '    // TODO: [Windows] keep "this" comment intact',
+      '    {',
+      '      "name": "Local Web",',
+      '      "type": "chrome",',
+      '      "request": "launch",',
+      '      "url": "http://localhost:5000"',
+      '    }',
+      '  ]',
+      '}',
+    ].join('\n');
+    fs.writeFileSync(launchPath, jsonc, 'utf8');
+
+    const res = generateUnityLaunchConfig(root);
+    expect(res.aborted).toBeUndefined();
+    const rawUpdated = fs.readFileSync(launchPath, 'utf8');
+    expect(rawUpdated).toContain('// TODO: [Windows] keep "this" comment intact');
+    expect(rawUpdated).toContain('"url": "http://localhost:5000"');
+    const parsed = JSON.parse(stripJsoncCommentsAndTrailingCommas(rawUpdated)) as {
+      configurations: Array<{ name: string; type: string; url?: string }>;
+    };
+    expect(parsed.configurations.length).toBe(2);
+    expect(parsed.configurations[0].url).toBe('http://localhost:5000');
+    expect(parsed.configurations[1].type).toBe('vstuc');
+  });
 });

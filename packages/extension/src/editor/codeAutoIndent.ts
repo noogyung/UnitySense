@@ -38,6 +38,9 @@ interface ScannerState {
   inBlockComment: boolean;
   inVerbatimString: boolean;
   inVerbatimInterpolated: boolean;
+  inInterpolatedString: boolean;
+  interpHoleDepth: number;
+  holeInVerbatimString: boolean;
   rawStringQuotes: number;
 }
 
@@ -47,6 +50,9 @@ interface LineScanResult {
   endedInBlockComment: boolean;
   endedInVerbatimString: boolean;
   endedInVerbatimInterpolated: boolean;
+  endedInInterpolatedString: boolean;
+  endedInterpHoleDepth: number;
+  endedHoleInVerbatimString: boolean;
   endedRawStringQuotes: number;
 }
 
@@ -72,13 +78,18 @@ function scanLine(
   let inBlockComment = state.inBlockComment;
   let inVerbatimString = state.inVerbatimString;
   let inVerbatimInterpolated = state.inVerbatimInterpolated;
+  let inInterpolatedString = state.inInterpolatedString;
+  let interpHoleDepth = state.interpHoleDepth;
+  let holeInVerbatimString = state.holeInVerbatimString;
   let rawStringQuotes = state.rawStringQuotes;
   const startedInCommentOrString =
-    inBlockComment || inVerbatimString || inVerbatimInterpolated || rawStringQuotes > 0;
+    inBlockComment ||
+    inVerbatimString ||
+    rawStringQuotes > 0 ||
+    holeInVerbatimString ||
+    ((inVerbatimInterpolated || inInterpolatedString) && interpHoleDepth === 0);
 
   let inString = false;
-  let inInterpolatedString = false;
-  let interpHoleDepth = 0;
   let holeInString = false;
   let holeInChar = false;
   let inChar = false;
@@ -87,6 +98,14 @@ function scanLine(
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
     const next = line[i + 1];
+
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
 
     if (rawStringQuotes > 0) {
       if (ch === '"') {
@@ -106,6 +125,16 @@ function scanLine(
 
     if (inVerbatimInterpolated || inInterpolatedString) {
       if (interpHoleDepth > 0) {
+        if (holeInVerbatimString) {
+          if (ch === '"') {
+            if (next === '"') {
+              i++;
+            } else {
+              holeInVerbatimString = false;
+            }
+          }
+          continue;
+        }
         if (holeInString) {
           if (ch === '\\' && i + 1 < line.length) {
             i++;
@@ -122,6 +151,19 @@ function scanLine(
           }
           continue;
         }
+        if (ch === '/' && next === '/') {
+          break;
+        }
+        if (ch === '/' && next === '*') {
+          inBlockComment = true;
+          i++;
+          continue;
+        }
+        if (ch === '@' && next === '"') {
+          holeInVerbatimString = true;
+          i++;
+          continue;
+        }
         if (ch === '"') {
           holeInString = true;
           continue;
@@ -132,12 +174,15 @@ function scanLine(
         }
         if (ch === '{') {
           interpHoleDepth++;
+          codeOnly += ch;
           continue;
         }
         if (ch === '}') {
           interpHoleDepth--;
+          codeOnly += ch;
           continue;
         }
+        codeOnly += ch;
         continue;
       }
 
@@ -166,6 +211,7 @@ function scanLine(
           i++;
         } else {
           interpHoleDepth = 1;
+          codeOnly += ch;
         }
       }
       continue;
@@ -178,14 +224,6 @@ function scanLine(
         } else {
           inVerbatimString = false;
         }
-      }
-      continue;
-    }
-
-    if (inBlockComment) {
-      if (ch === '*' && next === '/') {
-        inBlockComment = false;
-        i++;
       }
       continue;
     }
@@ -277,6 +315,9 @@ function scanLine(
     endedInBlockComment: inBlockComment,
     endedInVerbatimString: inVerbatimString,
     endedInVerbatimInterpolated: inVerbatimInterpolated,
+    endedInInterpolatedString: inInterpolatedString,
+    endedInterpHoleDepth: interpHoleDepth,
+    endedHoleInVerbatimString: holeInVerbatimString,
     endedRawStringQuotes: rawStringQuotes,
   };
 }
@@ -394,12 +435,16 @@ export function computeAutoIndentEdits(
     inBlockComment: false,
     inVerbatimString: false,
     inVerbatimInterpolated: false,
+    inInterpolatedString: false,
+    interpHoleDepth: 0,
+    holeInVerbatimString: false,
     rawStringQuotes: 0,
   };
   let parenDepth = 0;
   let bracketDepth = 0;
   let singleLineControlDepth = 0;
   let inContinuation = false;
+  let inAttribute = false;
   let prevNonBlankCode = '';
   const isShaderLabDoc =
     language === 'shader' && lines.some((l) => SHADER_LAB_DOC_RE.test(l));
@@ -412,8 +457,10 @@ export function computeAutoIndentEdits(
     const trimmed = rawLine.trim();
     const wasInMultilineString =
       scannerState.inVerbatimString ||
-      scannerState.inVerbatimInterpolated ||
-      scannerState.rawStringQuotes > 0;
+      scannerState.rawStringQuotes > 0 ||
+      scannerState.holeInVerbatimString ||
+      ((scannerState.inVerbatimInterpolated || scannerState.inInterpolatedString) &&
+        scannerState.interpHoleDepth === 0);
     const wasInBlockComment = scannerState.inBlockComment;
 
     const scan = scanLine(rawLine, language, scannerState);
@@ -421,6 +468,9 @@ export function computeAutoIndentEdits(
       inBlockComment: scan.endedInBlockComment,
       inVerbatimString: scan.endedInVerbatimString,
       inVerbatimInterpolated: scan.endedInVerbatimInterpolated,
+      inInterpolatedString: scan.endedInInterpolatedString,
+      interpHoleDepth: scan.endedInterpHoleDepth,
+      holeInVerbatimString: scan.endedHoleInVerbatimString,
       rawStringQuotes: scan.endedRawStringQuotes,
     };
 
@@ -592,6 +642,7 @@ export function computeAutoIndentEdits(
     }
 
     // Advance braceStack, parenDepth, bracketDepth from codeOnly
+    const wasParenAndBracketZero = parenDepth === 0 && bracketDepth === 0;
     const pendingSwitchForNextBrace = isSwitchHeader(codeTrimmed);
     const prevWasSwitch = isSwitchHeader(prevNonBlankCode);
     for (let i = 0; i < scan.codeOnly.length; i++) {
@@ -622,6 +673,16 @@ export function computeAutoIndentEdits(
       braceStack.push({ isSwitch: false, inCaseBody: false, isMacroBlock: true });
     }
 
+    if (
+      language === 'csharp' &&
+      wasParenAndBracketZero &&
+      !inContinuation &&
+      codeTrimmed.startsWith('[') &&
+      bracketDepth > 0
+    ) {
+      inAttribute = true;
+    }
+
     // Update singleLineControlDepth & inContinuation for next line
     if (codeTrimmed.length > 0) {
       if (language === 'shader' && !inShaderCodeBlock) {
@@ -638,7 +699,10 @@ export function computeAutoIndentEdits(
         singleLineControlDepth = 0;
         inContinuation = false;
       } else if (parenDepth === 0 && bracketDepth === 0) {
-        if (isBracelessControlHeader(codeTrimmed, language)) {
+        if (inAttribute) {
+          inAttribute = false;
+          inContinuation = false;
+        } else if (isBracelessControlHeader(codeTrimmed, language)) {
           singleLineControlDepth++;
           inContinuation = false;
         } else if (
