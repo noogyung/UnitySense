@@ -5,7 +5,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { InsertTextFormat } from 'vscode-languageserver';
 import type { UnityProjectContext } from '../../../extension/src/contracts/index.ts';
 import { IncludeDependencyGraph } from '../../src/indexer/hlslIncludeGraph.ts';
-import { ShaderCompletionProvider } from '../../src/providers/completionProvider.ts';
+import {
+  detectActiveRenderPipeline,
+  ShaderCompletionProvider,
+} from '../../src/providers/completionProvider.ts';
+import { ShaderDefinitionProvider } from '../../src/providers/definitionProvider.ts';
 import { ShaderHoverProvider } from '../../src/providers/hoverProvider.ts';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -378,5 +382,109 @@ describe('Omni Shader Features in shader-lsp', () => {
 
     const hoverResult = hover.provideHover(uri, { line: 3, character: 17 }, hlsl);
     expect(hoverResult).not.toBeNull();
+  });
+
+  it('keeps outer local variable visible before inner shadowing declaration and normalizes keyword URI casing', () => {
+    const ctx = createTempContext();
+    const hlslPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'ShadowTest.hlsl');
+    const hlslCode = [
+      '#pragma multi_compile _ _FOG_ON',
+      'float TestShadow(float x) {',
+      '    float val = x + 1.0;',
+      '    float beforeShadow = val;',
+      '    {',
+      '        float afterOuter = val;',
+      '        float val = 2.0;',
+      '        float afterInner = val;',
+      '    }',
+      '    for (int idx = 0; idx < 2; idx++) x += idx;',
+      '    return beforeShadow;',
+      '}',
+    ].join('\n');
+    fs.writeFileSync(hlslPath, hlslCode, 'utf8');
+
+    const graph = new IncludeDependencyGraph(ctx);
+    const hover = new ShaderHoverProvider(graph);
+    const def = new ShaderDefinitionProvider(graph);
+    const uri = pathToFileURL(hlslPath).toString();
+
+    // Before inner `float val = 2.0;` (line 5: `float afterOuter = val;`), `val` must resolve to outer line 2
+    const defBefore = def.provideDefinition(uri, { line: 5, character: 28 }, hlslCode);
+    expect(defBefore.length).toBe(1);
+    expect(defBefore[0].range.start.line).toBe(2);
+
+    const hoverBefore = hover.provideHover(uri, { line: 5, character: 28 }, hlslCode);
+    expect(hoverBefore?.contents && typeof hoverBefore.contents === 'object' && 'value' in hoverBefore.contents
+      ? hoverBefore.contents.value
+      : '').toContain(':3');
+
+    // After inner `float val = 2.0;` (line 7: `float afterInner = val;`), `val` must resolve to inner line 6
+    const defAfter = def.provideDefinition(uri, { line: 7, character: 28 }, hlslCode);
+    expect(defAfter.length).toBe(1);
+    expect(defAfter[0].range.start.line).toBe(6);
+
+    // Braceless `for (int idx = 0; idx < 2; idx++) x += idx;` must resolve `idx` to line 9
+    const defForIdx = def.provideDefinition(uri, { line: 9, character: 44 }, hlslCode);
+    expect(defForIdx.length).toBe(1);
+    expect(defForIdx[0].range.start.line).toBe(9);
+
+    // Windows URI casing / percent-encoding normalization for activeKeywords
+    const upperUri = uri.replace(/^file:\/\/\/([a-z]):/i, (_m, d: string) => `file:///${d.toUpperCase()}:`);
+    const encodedLowerUri = uri.replace(/^file:\/\/\/([a-z]):/i, (_m, d: string) => `file:///${d.toLowerCase()}%3A`);
+    hover.setActiveKeywords(['_FOG_ON'], upperUri);
+    const kwHover = hover.provideHover(encodedLowerUri, { line: 0, character: 26 }, hlslCode);
+    const kwVal =
+      kwHover?.contents && typeof kwHover.contents === 'object' && 'value' in kwHover.contents
+        ? kwHover.contents.value
+        : '';
+    expect(kwVal).toContain('ON (활성)');
+  });
+
+  it('ignores commented includes in detectActiveRenderPipeline and avoids Foo()() before open paren', () => {
+    const ctx = createTempContext();
+    const tmpDir = ctx.projectRoot;
+    const hdrpDir = path.join(tmpDir, 'Packages', 'com.unity.render-pipelines.high-definition', 'ShaderLibrary');
+    const urpDir = path.join(tmpDir, 'Packages', 'com.unity.render-pipelines.universal', 'ShaderLibrary');
+    fs.mkdirSync(hdrpDir, { recursive: true });
+    fs.mkdirSync(urpDir, { recursive: true });
+    fs.writeFileSync(path.join(hdrpDir, 'ShaderVariables.hlsl'), '// hdrp\n', 'utf8');
+    fs.writeFileSync(path.join(urpDir, 'Core.hlsl'), '// urp\n', 'utf8');
+    fs.writeFileSync(
+      path.join(tmpDir, 'Packages', 'manifest.json'),
+      JSON.stringify({
+        dependencies: {
+          'com.unity.render-pipelines.universal': '14.0.0',
+          'com.unity.render-pipelines.high-definition': '14.0.0',
+        },
+      }),
+      'utf8',
+    );
+
+    const graph = new IncludeDependencyGraph(ctx);
+    const pkgMap = graph.getResolver().getPackageMap();
+
+    const hdrpShader = [
+      '// #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"',
+      '#include "Packages/com.unity.render-pipelines.high-definition/ShaderLibrary/ShaderVariables.hlsl"',
+      'float4 Frag() : SV_Target {',
+      '    return saturate(0.5);',
+      '}',
+    ].join('\n');
+
+    expect(detectActiveRenderPipeline(pkgMap, hdrpShader)).toBe('hdrp');
+
+    const comp = new ShaderCompletionProvider(graph);
+    const shaderPath = path.join(tmpDir, 'Assets', 'TestParen.hlsl');
+    fs.mkdirSync(path.dirname(shaderPath), { recursive: true });
+    fs.writeFileSync(shaderPath, hdrpShader, 'utf8');
+    // Cursor right after `saturate` and before `(` on line 3: `    return saturate(0.5);`
+    const items = comp.provideCompletionItems(pathToFileURL(shaderPath).toString(), { line: 3, character: 19 }, hdrpShader);
+    const satItem = items.find((i) => i.label === 'saturate');
+    expect(satItem).toBeDefined();
+    if (satItem?.textEdit && 'newText' in satItem.textEdit) {
+      expect(satItem.textEdit.newText).toBe('saturate');
+    } else {
+      expect(satItem?.insertText ?? satItem?.label).toBe('saturate');
+    }
   });
 });

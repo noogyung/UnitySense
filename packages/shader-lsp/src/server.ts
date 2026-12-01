@@ -83,6 +83,8 @@ export function createShaderLanguageServer(
   let completionProvider = graph ? new ShaderCompletionProvider(graph) : null;
   let hoverProvider = graph ? new ShaderHoverProvider(graph) : null;
 
+  let publishDiagnostics = true;
+
   const ensureContext = (newCtx: UnityProjectContext) => {
     context = newCtx;
     if (!graph) {
@@ -93,6 +95,7 @@ export function createShaderLanguageServer(
     } else {
       graph.updateContext(newCtx);
     }
+    graph.registerWorkspaceShaderFiles(walkShaderFiles(path.join(newCtx.projectRoot, 'Assets')));
   };
 
   const buildDefaultContextFromRoot = (rootPath: string): UnityProjectContext => ({
@@ -111,6 +114,7 @@ export function createShaderLanguageServer(
   const validateDocument = (doc: TextDocument) => {
     if (!graph) return;
     graph.setOpenDocumentContent(doc.uri, doc.getText());
+    if (!publishDiagnostics) return;
     const walk = graph.collectReachableFiles(doc.uri);
     const docKey = normalizePathKey(doc.uri);
     const hasCgIncludes = Boolean(context?.cgIncludesPath);
@@ -146,7 +150,12 @@ export function createShaderLanguageServer(
   };
 
   connection.onInitialize((params: InitializeParams) => {
-    const initOpts = params.initializationOptions as { unityContext?: UnityProjectContext } | undefined;
+    const initOpts = params.initializationOptions as
+      | { unityContext?: UnityProjectContext; publishDiagnostics?: boolean }
+      | undefined;
+    if (typeof initOpts?.publishDiagnostics === 'boolean') {
+      publishDiagnostics = initOpts.publishDiagnostics;
+    }
     if (initOpts?.unityContext) {
       ensureContext(initOpts.unityContext);
     } else if (!context) {
@@ -169,7 +178,6 @@ export function createShaderLanguageServer(
           triggerCharacters: ['"', '/', '.', '#', '_', ' ', '['],
         },
         hoverProvider: true,
-        documentSymbolProvider: true,
       },
     };
   });
@@ -296,6 +304,29 @@ export function createShaderLanguageServer(
       }
     }
   });
+
+  connection.onNotification(
+    'unitySense/invalidateShaderFiles',
+    (params: { paths?: string[]; all?: boolean; packages?: boolean }) => {
+      if (!graph) return;
+      if (params?.packages) {
+        graph.getResolver().invalidateCache();
+      }
+      if (params?.all) {
+        graph.invalidateAll();
+      } else if (Array.isArray(params?.paths)) {
+        for (const p of params.paths) {
+          graph.invalidateFile(p);
+        }
+      }
+      if (context) {
+        graph.registerWorkspaceShaderFiles(walkShaderFiles(path.join(context.projectRoot, 'Assets')));
+      }
+      for (const doc of documents.all()) {
+        validateDocument(doc);
+      }
+    },
+  );
 
   documents.listen(connection);
   connection.listen();

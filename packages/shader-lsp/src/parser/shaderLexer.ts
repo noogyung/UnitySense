@@ -10,7 +10,17 @@ export function blankShaderCommentsPreservingLayout(sourceText: string): string 
     const ch = sourceText[i];
     const next = sourceText[i + 1];
     if (inString) {
+      if (ch === '\n' || ch === '\r') {
+        inString = false;
+        i++;
+        continue;
+      }
       if (ch === '\\' && i + 1 < sourceText.length) {
+        if (sourceText[i + 1] === '\n' || sourceText[i + 1] === '\r') {
+          inString = false;
+          i++;
+          continue;
+        }
         i += 2;
         continue;
       }

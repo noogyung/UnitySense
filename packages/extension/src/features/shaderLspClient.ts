@@ -8,17 +8,23 @@ import type {
   ServerOptions,
 } from 'vscode-languageclient/node.js';
 import type { UnityProjectContext } from '../contracts/index.ts';
-import { SHADER_LANGUAGE_IDS } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+import { isShaderFilePath, SHADER_FILE_EXTENSIONS, SHADER_LANGUAGE_IDS } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+
+const SHADER_EXT_GLOB = `**/*.{${SHADER_FILE_EXTENSIONS.map((e) => e.slice(1)).join(',')}}`;
+const SHADER_LANG_SET = new Set<string>(SHADER_LANGUAGE_IDS);
 
 export interface ShaderLspClientHandle extends vscode.Disposable {
   isRunning: () => boolean;
+  handlesDocument: (doc: vscode.TextDocument) => boolean;
   sendKeywords: (keywords: string[], uri?: string) => void;
   updateContext: (ctx: UnityProjectContext) => void;
+  invalidateFiles: (params: { paths?: string[]; all?: boolean; packages?: boolean }) => void;
 }
 
 export interface ShaderLspClientOptions {
   context: vscode.ExtensionContext;
   unityContext: UnityProjectContext;
+  outputChannel?: vscode.OutputChannel;
   disabled?: boolean;
 }
 
@@ -41,25 +47,40 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
     options.context.extensionMode === (vscode.ExtensionMode?.Test ?? 3) ||
     !fs.existsSync(serverModule);
 
+  const handlesDocument = (doc: vscode.TextDocument): boolean =>
+    SHADER_LANG_SET.has(doc.languageId) || isShaderFilePath(doc.fileName);
+
   if (isTestMode) {
     return {
       isRunning: () => false,
+      handlesDocument: () => false,
       sendKeywords: () => {},
       updateContext: () => {},
+      invalidateFiles: () => {},
       dispose: () => {},
     };
   }
 
   let client: LanguageClient | null = null;
   let running = false;
+  let disposed = false;
+  const pendingKeywords = new Map<string, string[]>();
+  let pendingContext: UnityProjectContext | null = null;
+  let stateSub: vscode.Disposable | null = null;
+
+  const log = (msg: string) => {
+    options.outputChannel?.appendLine(`[UnitySense Shader LSP] ${msg}`);
+  };
 
   try {
     const lc = loadLanguageClientModule();
     if (!lc) {
       return {
         isRunning: () => false,
+        handlesDocument: () => false,
         sendKeywords: () => {},
         updateContext: () => {},
+        invalidateFiles: () => {},
         dispose: () => {},
       };
     }
@@ -74,8 +95,14 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
     };
 
     const clientOptions: LanguageClientOptions = {
-      documentSelector: SHADER_LANGUAGE_IDS.map((language) => ({ scheme: 'file', language })),
-      initializationOptions: { unityContext: options.unityContext },
+      documentSelector: [
+        ...SHADER_LANGUAGE_IDS.map((language) => ({ language })),
+        { pattern: SHADER_EXT_GLOB },
+      ],
+      initializationOptions: {
+        unityContext: options.unityContext,
+        publishDiagnostics: false,
+      },
     };
 
     client = new lc.LanguageClient(
@@ -84,27 +111,87 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
       serverOptions,
       clientOptions,
     );
-    running = true;
-    void client.start().catch(() => {
-      running = false;
-    });
-  } catch {
+
+    if (typeof client.onDidChangeState === 'function') {
+      stateSub = client.onDidChangeState((e) => {
+        if (disposed) return;
+        running = e.newState === lc.State.Running;
+        if (e.newState === lc.State.Stopped) {
+          log('Language server stopped; falling back to in-process providers.');
+        }
+      });
+    }
+
+    void client
+      .start()
+      .then(() => {
+        if (disposed || !client) return;
+        running = true;
+        if (pendingContext) {
+          const ctxToSend = pendingContext;
+          pendingContext = null;
+          void client.sendNotification('unitySense/updateContext', { unityContext: ctxToSend }).catch((err) => {
+            log(`Failed to flush pending context: ${String(err)}`);
+          });
+        }
+        for (const [uriKey, kws] of pendingKeywords.entries()) {
+          void client
+            .sendNotification('unitySense/setShaderKeywords', {
+              keywords: kws,
+              uri: uriKey || undefined,
+            })
+            .catch((err) => {
+              log(`Failed to flush pending keywords: ${String(err)}`);
+            });
+        }
+        pendingKeywords.clear();
+      })
+      .catch((err) => {
+        running = false;
+        log(`Failed to start server (${String(err)}); using in-process fallback.`);
+      });
+  } catch (err) {
     client = null;
     running = false;
+    log(`LanguageClient initialization failed (${String(err)}); using in-process fallback.`);
   }
 
   return {
     isRunning: () => running && client !== null,
+    handlesDocument: (doc) => running && client !== null && handlesDocument(doc),
     sendKeywords: (keywords: string[], uri?: string) => {
-      if (!running || !client) return;
-      void client.sendNotification('unitySense/setShaderKeywords', { keywords, uri }).catch(() => {});
+      if (disposed || !client) return;
+      if (!running) {
+        pendingKeywords.set(uri ?? '', [...keywords]);
+        return;
+      }
+      void client.sendNotification('unitySense/setShaderKeywords', { keywords, uri }).catch((err) => {
+        log(`Failed to send keywords: ${String(err)}`);
+      });
     },
     updateContext: (ctx: UnityProjectContext) => {
-      if (!running || !client) return;
-      void client.sendNotification('unitySense/updateContext', { unityContext: ctx }).catch(() => {});
+      if (disposed || !client) return;
+      if (!running) {
+        pendingContext = ctx;
+        return;
+      }
+      void client.sendNotification('unitySense/updateContext', { unityContext: ctx }).catch((err) => {
+        log(`Failed to send context update: ${String(err)}`);
+      });
+    },
+    invalidateFiles: (params) => {
+      if (disposed || !running || !client) return;
+      void client.sendNotification('unitySense/invalidateShaderFiles', params).catch((err) => {
+        log(`Failed to send file invalidation: ${String(err)}`);
+      });
     },
     dispose: () => {
+      disposed = true;
       running = false;
+      pendingKeywords.clear();
+      pendingContext = null;
+      stateSub?.dispose();
+      stateSub = null;
       const active = client;
       client = null;
       if (active) {

@@ -18,6 +18,7 @@ import {
   SHADERLAB_TAGS,
   type ShaderLabDocEntry,
 } from '../parser/shaderLabContext.ts';
+import { blankShaderCommentsPreservingLayout } from '../parser/shaderLexer.ts';
 import { UNITY_BUILTIN_MACROS, type UnityMacroSpec } from '../parser/unityHlslMacroPrepass.ts';
 
 const HLSL_PREPROCESSOR_DIRECTIVES = [
@@ -274,20 +275,20 @@ export function detectActiveRenderPipeline(
   pkgMap: ReadonlyMap<string, unknown>,
   documentText = '',
 ): ActiveRenderPipeline {
-  const hasUrp =
-    pkgMap.has('com.unity.render-pipelines.universal') ||
-    /Packages\/com\.unity\.render-pipelines\.universal\//i.test(documentText);
-  if (hasUrp) return 'urp';
+  const cleanText = documentText ? blankShaderCommentsPreservingLayout(documentText) : '';
+  if (/Packages\/com\.unity\.render-pipelines\.high-definition\//i.test(cleanText)) {
+    return 'hdrp';
+  }
+  if (/Packages\/com\.unity\.render-pipelines\.universal\//i.test(cleanText)) {
+    return 'urp';
+  }
+  if (/Packages\/com\.unity\.render-pipelines\.core\//i.test(cleanText)) {
+    return 'core';
+  }
 
-  const hasHdrp =
-    pkgMap.has('com.unity.render-pipelines.high-definition') ||
-    /Packages\/com\.unity\.render-pipelines\.high-definition\//i.test(documentText);
-  if (hasHdrp) return 'hdrp';
-
-  const hasCore =
-    pkgMap.has('com.unity.render-pipelines.core') ||
-    /Packages\/com\.unity\.render-pipelines\.core\//i.test(documentText);
-  if (hasCore) return 'core';
+  if (pkgMap.has('com.unity.render-pipelines.universal')) return 'urp';
+  if (pkgMap.has('com.unity.render-pipelines.high-definition')) return 'hdrp';
+  if (pkgMap.has('com.unity.render-pipelines.core')) return 'core';
 
   return 'builtin';
 }
@@ -916,8 +917,8 @@ export class ShaderCompletionProvider {
       while (wordEnd < currentLineText.length && /[A-Za-z0-9_]/.test(currentLineText[wordEnd])) {
         wordEnd++;
       }
-      if (wordEnd > position.character) {
-        const hasTrailingParen = currentLineText[wordEnd] === '(';
+      const hasTrailingParen = currentLineText[wordEnd] === '(';
+      if (wordEnd > position.character || hasTrailingParen) {
         const replaceRange = {
           start: { line: position.line, character: wordStart },
           end: { line: position.line, character: wordEnd },

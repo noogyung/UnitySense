@@ -84,10 +84,11 @@ export function registerShaderFeature(options: {
   unityContext: UnityProjectContext;
   getActiveContext: () => UnityProjectContext;
   enableWatchers: boolean;
+  outputChannel?: vscode.OutputChannel;
   shaderLiveOutputChannel?: vscode.OutputChannel;
   disableLspClient?: boolean;
 }): ShaderFeatureHandle {
-  const { extensionContext, unityContext, getActiveContext, enableWatchers, shaderLiveOutputChannel } = options;
+  const { extensionContext, unityContext, getActiveContext, enableWatchers, outputChannel, shaderLiveOutputChannel } = options;
   const disposables: vscode.Disposable[] = [];
 
   const shaderGraph = new IncludeDependencyGraph(unityContext);
@@ -99,6 +100,7 @@ export function registerShaderFeature(options: {
   const lspClient = createShaderLspClient({
     context: extensionContext,
     unityContext,
+    outputChannel,
     disabled: options.disableLspClient,
   });
 
@@ -114,6 +116,7 @@ export function registerShaderFeature(options: {
 
   const updateShaderDiagnostics = (doc: vscode.TextDocument) => {
     if (!isShaderDocument(doc)) return;
+    shaderGraph.setOpenDocumentContent(doc.uri.toString(), doc.getText());
     const diagsEnabled = vscode.workspace
       .getConfiguration('unitySense')
       .get<boolean>('shader.diagnostics.enabled', true);
@@ -339,7 +342,7 @@ export function registerShaderFeature(options: {
           }
         }
 
-        if (lspClient.isRunning()) {
+        if (lspClient.handlesDocument(doc)) {
           return undefined;
         }
 
@@ -438,7 +441,7 @@ export function registerShaderFeature(options: {
           if (keywordToggleItems && keywordToggleItems.length > 0) {
             return keywordToggleItems;
           }
-          if (lspClient.isRunning()) {
+          if (lspClient.handlesDocument(doc)) {
             return undefined;
           }
 
@@ -514,7 +517,7 @@ export function registerShaderFeature(options: {
     ),
     vscode.languages.registerHoverProvider(SHADER_SELECTOR, {
       provideHover(doc: vscode.TextDocument, pos: vscode.Position) {
-        if (lspClient.isRunning()) {
+        if (lspClient.handlesDocument(doc)) {
           return undefined;
         }
         const hover = shaderHoverProvider.provideHover(

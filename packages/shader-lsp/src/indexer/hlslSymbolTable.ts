@@ -624,10 +624,13 @@ export function parseHlslSymbols(
     if (terminator === '{') {
       const openBraceIdx = closeParenOffset + 1 + afterParenMatch[0].length - 1;
       const closeBraceIdx = findMatchingBrace(cleanNormalized, openBraceIdx);
-      fnBodyRanges.push({ start: fnHeaderMatch.index, end: closeBraceIdx });
+      const headerStart = fnHeaderMatch[0].startsWith('\n')
+        ? fnHeaderMatch.index + 1
+        : fnHeaderMatch.index;
+      fnBodyRanges.push({ start: headerStart, end: closeBraceIdx });
       fnHeaderRegex.lastIndex = closeBraceIdx + 1;
 
-      const startPos = offsetToLineCol(normStarts, fnHeaderMatch.index);
+      const startPos = offsetToLineCol(normStarts, headerStart);
       const endPos = offsetToLineCol(normStarts, closeBraceIdx);
       const scopeVars = new Map<string, string>();
       const scopeDecls = new Map<string, LocalVarDeclaration>();
@@ -808,6 +811,8 @@ export function parseHlslSymbols(
           });
         }
       }
+
+      fnScopes.sort((a, b) => (a.endOffset - a.startOffset) - (b.endOffset - b.startOffset));
 
       // Parse general local variable declarations (single, array, or comma-separated)
       const localVarRegex =

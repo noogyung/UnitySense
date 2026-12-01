@@ -151,8 +151,18 @@ export function parseShaderProperties(
   while ((match = headerRe.exec(body)) !== null) {
     const name = match[1];
     const displayName = match[2];
-    const nameIdxInMatch = match[0].lastIndexOf(name);
-    const openParenOffset = body.indexOf('(', match.index + Math.max(0, nameIdxInMatch) + name.length);
+    const closeQuoteInMatch = match[0].lastIndexOf('"');
+    const openQuoteInMatch =
+      closeQuoteInMatch > 0 ? match[0].lastIndexOf('"', closeQuoteInMatch - 1) : -1;
+    const propOpenParenInMatch =
+      openQuoteInMatch >= 0 ? match[0].lastIndexOf('(', openQuoteInMatch) : -1;
+    const beforePropParen =
+      propOpenParenInMatch >= 0 ? match[0].slice(0, propOpenParenInMatch) : match[0];
+    const nameIdxInMatch = beforePropParen.lastIndexOf(name);
+    const openParenOffset =
+      propOpenParenInMatch >= 0
+        ? match.index + propOpenParenInMatch
+        : body.indexOf('(', match.index + Math.max(0, nameIdxInMatch) + name.length);
     if (openParenOffset < 0) continue;
 
     const typeStart = match.index + match[0].length;

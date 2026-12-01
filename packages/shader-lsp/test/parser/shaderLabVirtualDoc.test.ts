@@ -202,4 +202,71 @@ describe('shaderLabVirtualDoc & UnityHlslMacroPrepass', () => {
     expect(outLines[6]).toBe('float4 col = float4(half, 1.0, 1.0, 1.0);');
     expect(outLines[7]).toBe('const char* msg = "half real fixed";');
   });
+
+  it('extracts ShaderLab Properties accurately when displayName contains the property name', () => {
+    const shader = [
+      'Shader "Custom/SameNameProp"',
+      '{',
+      '    Properties',
+      '    {',
+      '        _Color ("_Color", Color) = (1, 0.5, 0.25, 1)',
+      '        [Toggle(_UseFog)] _UseFog ("_UseFog", Float) = 0',
+      '    }',
+      '    SubShader { Pass {} }',
+      '}',
+    ].join('\n');
+
+    const doc = extractVirtualHlslDocument(shader, 'SameNameProp.shader');
+    expect(doc.properties.length).toBe(2);
+    expect(doc.properties[0].name).toBe('_Color');
+    expect(doc.properties[0].displayName).toBe('_Color');
+    expect(doc.properties[0].type).toBe('Color');
+    expect(doc.properties[0].defaultValue).toBe('(1, 0.5, 0.25, 1)');
+    expect(doc.properties[0].line).toBe(4);
+    expect(doc.properties[0].column).toBe(8);
+
+    expect(doc.properties[1].name).toBe('_UseFog');
+    expect(doc.properties[1].displayName).toBe('_UseFog');
+    expect(doc.properties[1].type).toBe('Float');
+    expect(doc.properties[1].line).toBe(5);
+    expect(doc.properties[1].column).toBe(26);
+  });
+
+  it('resets unclosed string state at newline so subsequent comments are still blanked', () => {
+    const src = [
+      'float a = "unclosed string literal',
+      '// this line comment must be blanked',
+      '/* block comment must be blanked */',
+      'float b = 1.0;',
+    ].join('\n');
+
+    const blanked = blankShaderCommentsPreservingLayout(src);
+    const lines = blanked.split('\n');
+    expect(lines[1].trim()).toBe('');
+    expect(lines[2].trim()).toBe('');
+    expect(lines[3]).toBe('float b = 1.0;');
+  });
+
+  it('skips multi-line #define continuations and guards vector half2/real3/fixed4 identifiers', () => {
+    const prepass = new UnityHlslMacroPrepass();
+    const src = [
+      '#define MY_MACRO(tex) \\',
+      '    TEXTURE2D(tex); \\',
+      '    half2 v = half2(1, 2);',
+      'float half2 = 0.5;',
+      'float real3 = 1.0;',
+      'float fixed4 = 2.0;',
+      'half2 vecVal = half2(1.0, 2.0);',
+    ].join('\n');
+
+    const res = prepass.preprocess(src, 'file:///test.hlsl');
+    const outLines = res.normalizedText.split('\n');
+    expect(res.synthesizedSymbols.some((s) => s.name === 'tex')).toBe(false);
+    expect(outLines[1]).toContain('TEXTURE2D(tex);');
+    expect(outLines[2]).toContain('half2 v = half2(1, 2);');
+    expect(outLines[3]).toBe('float half2 = 0.5;');
+    expect(outLines[4]).toBe('float real3 = 1.0;');
+    expect(outLines[5]).toBe('float fixed4 = 2.0;');
+    expect(outLines[6]).toBe('float2 vecVal = float2(1.0, 2.0);');
+  });
 });

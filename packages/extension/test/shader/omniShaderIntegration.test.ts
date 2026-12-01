@@ -1083,4 +1083,60 @@ describe('Omni Shader Integrated Capabilities', () => {
     expect(fileChildren.some((c) => c.kind === 'section')).toBe(true);
     explorer.dispose();
   });
+
+  it('enforces Pass isolation for same-file helpers and preserves unbalanced #else brace/paren diagnostics', () => {
+    const ctx = createTempProject();
+    const shaderPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'PassIsolationAndElse.shader');
+    const code = [
+      'Shader "Custom/PassIsolationAndElse"',
+      '{',
+      '    SubShader {',
+      '        HLSLINCLUDE',
+      '        float SharedHelper(float x) { return x * 2.0; }',
+      '        ENDHLSL',
+      '        Pass {',
+      '            HLSLPROGRAM',
+      '            #pragma vertex vert1',
+      '            #pragma fragment frag1',
+      '            float Pass1Only(float x) { return x + 1.0; }',
+      '            float4 vert1(float4 p : POSITION) : SV_POSITION { return p; }',
+      '            float4 frag1() : SV_Target { return SharedHelper(Pass1Only(1.0)); }',
+      '            ENDHLSL',
+      '        }',
+      '        Pass {',
+      '            HLSLPROGRAM',
+      '            #pragma vertex vert2',
+      '            #pragma fragment frag2',
+      '            float4 vert2(float4 p : POSITION) : SV_POSITION { return p; }',
+      '            float4 frag2() : SV_Target {',
+      '                #if 0',
+      '                float ok = 1.0;',
+      '                #else',
+      '                if (true) {',
+      '                #endif',
+      '                return SharedHelper(Pass1Only(1.0));',
+      '            }',
+      '            ENDHLSL',
+      '        }',
+      '    }',
+      '}',
+    ].join('\n');
+    const graph = new IncludeDependencyGraph(ctx);
+    const diags = collectComputeAndShaderLabDiagnostics(makeDoc(shaderPath, code), graph);
+
+    // Pass1Only called in Pass 2 must be flagged as undeclared (line 26), while SharedHelper is visible
+    expect(
+      diags.some(
+        (d) =>
+          d.range.start.line === 26 &&
+          d.message.includes('Pass1Only'),
+      ),
+    ).toBe(true);
+    expect(diags.some((d) => d.message.includes('SharedHelper'))).toBe(false);
+
+    // Unclosed `{` in `#else` branch must NOT be dropped at `#endif`
+    expect(
+      diags.some((d) => d.message.includes('닫히지 않은') || d.message.includes('중괄호')),
+    ).toBe(true);
+  });
 });

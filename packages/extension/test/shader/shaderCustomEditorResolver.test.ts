@@ -1149,4 +1149,45 @@ describe('Shader CustomEditor resolver & unused property diagnostics', () => {
     expect(diags.some((d) => d.message.includes('_Surface'))).toBe(false);
     expect(diags.some((d) => d.message.includes('_LooseProp') && d.message.includes('SRP Batcher'))).toBe(true);
   });
+
+  it('hits negative directory stat cache when CustomEditor is missing and invalidates when created', () => {
+    const ctx = createTempProject();
+    const graph = new IncludeDependencyGraph(ctx);
+    const resolver = graph.getResolver();
+
+    const first = resolveCustomEditorProperties(resolver, 'CachedMissingShaderGUI');
+    expect(first.resolved).toBe(false);
+
+    const readdirSpy = fs.readdirSync;
+    let readdirCalls = 0;
+    (fs as { readdirSync: typeof fs.readdirSync }).readdirSync = ((...args: Parameters<typeof fs.readdirSync>) => {
+      readdirCalls++;
+      return readdirSpy.apply(fs, args);
+    }) as typeof fs.readdirSync;
+
+    try {
+      const second = resolveCustomEditorProperties(resolver, 'CachedMissingShaderGUI');
+      expect(second.resolved).toBe(false);
+      expect(readdirCalls).toBe(0);
+    } finally {
+      (fs as { readdirSync: typeof fs.readdirSync }).readdirSync = readdirSpy;
+    }
+
+    const csPath = path.join(ctx.projectRoot, 'Assets', 'Editor', 'CachedMissingShaderGUI.cs');
+    fs.writeFileSync(
+      csPath,
+      [
+        'using UnityEditor;',
+        'public class CachedMissingShaderGUI : ShaderGUI',
+        '{',
+        '    public override void OnGUI(MaterialEditor ed, MaterialProperty[] props) { FindProperty("_HitProp", props, false); }',
+        '}',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const third = resolveCustomEditorProperties(resolver, 'CachedMissingShaderGUI');
+    expect(third.resolved).toBe(true);
+    expect(third.referencedProperties.has('_HitProp')).toBe(true);
+  });
 });

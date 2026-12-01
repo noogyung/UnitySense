@@ -110,11 +110,17 @@ export class ShaderDefinitionProvider {
 
     // Case C-2: Function parameters & local variables in enclosing scope
     if (!isMemberAccess) {
-      const scope = parsed.localVarScopes.find(
-        (sc) => position.line >= sc.startLine && position.line <= sc.endLine && sc.declarations.has(word),
-      );
-      const localDecl = scope?.declarations.get(word);
-      if (localDecl && position.line >= localDecl.line) {
+      let localDecl: { line: number; column: number } | undefined;
+      for (const sc of parsed.localVarScopes) {
+        if (position.line >= sc.startLine && position.line <= sc.endLine) {
+          const candidate = sc.declarations.get(word);
+          if (candidate && position.line >= candidate.line) {
+            localDecl = candidate;
+            break;
+          }
+        }
+      }
+      if (localDecl) {
         return [
           {
             uri: parsed.uri,

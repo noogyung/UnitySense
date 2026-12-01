@@ -150,6 +150,24 @@ export async function activate(
     const csharpInactiveDecorator = new CSharpInactiveBranchDecorator(
       vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '',
     );
+    const wsFoldersListener =
+      enableWatchers && typeof vscode.workspace.onDidChangeWorkspaceFolders === 'function'
+        ? vscode.workspace.onDidChangeWorkspaceFolders(async () => {
+            const probe = new UnityProjectContextManager({
+              workspaceRoot: options.workspaceRoot,
+              unityEditorPath: configuredEditorPath || undefined,
+              enableWatchers: false,
+            });
+            const detected = await probe.initialize();
+            probe.dispose();
+            if (detected) {
+              setUnityProjectContextKey(true);
+              void vscode.window.showInformationMessage(
+                '[UnitySense] Unity 프로젝트 폴더가 감지되었습니다. 전체 기능을 활성화하려면 창을 다시 로드(Reload Window)해 주세요.',
+              );
+            }
+          })
+        : undefined;
     fallbackDisposables.push(
       riderHighlightingManager,
       registerToggleRiderHighlightingCommand(riderHighlightingManager),
@@ -158,9 +176,12 @@ export async function activate(
       autoIndentManager,
       registerAutoIndentCommand(autoIndentManager),
       csharpInactiveDecorator,
+      ...(wsFoldersListener ? [wsFoldersListener] : []),
     );
-    context.subscriptions.push(...fallbackDisposables);
-    fallbackDispose = () => {
+    let fallbackDisposed = false;
+    const disposeFallback = () => {
+      if (fallbackDisposed) return;
+      fallbackDisposed = true;
       while (fallbackDisposables.length > 0) {
         try {
           fallbackDisposables.pop()?.dispose();
@@ -169,6 +190,8 @@ export async function activate(
         }
       }
     };
+    context.subscriptions.push({ dispose: disposeFallback });
+    fallbackDispose = disposeFallback;
     return undefined;
   }
 
@@ -207,6 +230,7 @@ export async function activate(
     unityContext,
     getActiveContext,
     enableWatchers,
+    outputChannel,
     shaderLiveOutputChannel,
     disableLspClient: options.disableLspClient,
   });
@@ -308,6 +332,7 @@ export async function activate(
           invalidateCustomEditorCache(unityContext.projectRoot);
           invalidateShaderNameCache(unityContext.projectRoot);
           shaderFeature.invalidateCaches();
+          shaderFeature.lspClient.invalidateFiles({ all: true, packages: true });
           shaderFeature.shaderExplorerProvider.refresh();
           ecosystemFeature.invalidateEcosystemCaches();
           for (const openDoc of vscode.workspace.textDocuments) {
@@ -330,13 +355,15 @@ export async function activate(
       debounceShader(() => {
         sharedWorkspaceFileIndex.invalidate(path.join(getActiveContext().projectRoot, 'Assets'));
         const activeCtx = getActiveContext();
-        for (const p of pendingShaderUris) {
+        const changedPaths = Array.from(pendingShaderUris);
+        for (const p of changedPaths) {
           shaderFeature.shaderGraph.invalidateFile(p);
         }
         pendingShaderUris.clear();
         shaderFeature.shaderGraph.registerWorkspaceShaderFiles(
           walkShaderFiles(path.join(activeCtx.projectRoot, 'Assets')),
         );
+        shaderFeature.lspClient.invalidateFiles({ paths: changedPaths });
         invalidateShaderNameCache(unityContext.projectRoot);
         shaderFeature.invalidateCaches();
         shaderFeature.shaderExplorerProvider.refresh();

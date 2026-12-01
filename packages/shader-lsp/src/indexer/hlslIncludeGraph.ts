@@ -171,6 +171,10 @@ export class IncludeDependencyGraph {
     this.reverseIndexBuilt = false;
   }
 
+  public invalidateAll(): void {
+    this.clearCache();
+  }
+
   private registeredWorkspaceFiles: string[] = [];
 
   public registerWorkspaceShaderFiles(shaderFilePaths: string[]): void {

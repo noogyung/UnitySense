@@ -1433,7 +1433,7 @@ export function collectUnifiedShaderDiagnostics(
 
   let semanticDiags: vscode.Diagnostic[] = [];
   try {
-    semanticDiags = collectComputeAndShaderLabDiagnostics(doc, shaderGraph);
+    semanticDiags = collectComputeAndShaderLabDiagnostics(doc, shaderGraph, walk);
   } catch {
     semanticDiags = [];
   }
@@ -1460,12 +1460,17 @@ export function collectUnifiedShaderDiagnostics(
 export function collectComputeAndShaderLabDiagnostics(
   doc: vscode.TextDocument,
   shaderGraph: IncludeDependencyGraph,
+  precomputedWalk?: ReturnType<IncludeDependencyGraph['collectReachableFiles']>,
 ): vscode.Diagnostic[] {
   const text = doc.getText();
-  shaderGraph.setOpenDocumentContent(doc.uri.toString(), text);
-  const filePath = shaderGraph.normalizeFilePath(doc.uri.toString());
+  const docUriStr = doc.uri.toString();
+  const docKey = normalizePathKey(docUriStr);
+  shaderGraph.setOpenDocumentContent(docUriStr, text);
+  const filePath = shaderGraph.normalizeFilePath(docUriStr);
   const virtualDoc = extractVirtualHlslDocument(text, filePath);
-  const reachableWalk = shaderGraph.collectReachableFiles(doc.uri.toString());
+  const reachableWalk = precomputedWalk ?? shaderGraph.collectReachableFiles(docUriStr);
+  const currentFile = reachableWalk.files[0];
+  const currentBlocks = currentFile?.blocks ?? virtualDoc.blocks;
   const reachableSymbolMap = new Map<string, Array<(typeof reachableWalk.files)[number]['symbols'][number]>>();
   for (const rf of reachableWalk.files) {
     for (const sym of rf.symbols) {
@@ -1483,7 +1488,12 @@ export function collectComputeAndShaderLabDiagnostics(
   // 1. Validate #pragma entry points (kernel, vertex, fragment, hull, domain, geometry)
   for (const ep of virtualDoc.pragmas.entryPoints) {
     const hits = reachableSymbolMap.get(ep.name) ?? [];
-    const hasFnOrMacro = hits.some((s) => s.kind === 'function' || s.kind === 'macro');
+    const hasFnOrMacro = hits.some(
+      (s) =>
+        (s.kind === 'function' || s.kind === 'macro') &&
+        ((normalizePathKey(s.uri) !== docKey && s.uri !== currentFile?.uri) ||
+          isLineVisibleInPass(currentBlocks, s.line, ep.line)),
+    );
     if (!hasFnOrMacro) {
       const msg =
         ep.stage === 'kernel'
@@ -1583,7 +1593,8 @@ export function collectComputeAndShaderLabDiagnostics(
       if (/^#\s*endif\b/.test(trimmedLine) && preprocBranchStack.length > 0) {
         const top = preprocBranchStack.pop()!;
         top.branchEndStacks.push([...braceStack]);
-        braceStack = [...top.branchEndStacks[0]];
+        const unbalanced = top.branchEndStacks.find((s) => s.length !== top.entryStack.length);
+        braceStack = [...(unbalanced ?? top.branchEndStacks[0])];
         continue;
       }
 
@@ -1960,18 +1971,13 @@ export function collectComputeAndShaderLabDiagnostics(
   // 1-4. Detect case-mistyped HLSL built-in intrinsic calls and general undeclared HLSL calls/macros
   const hlslTargetText = virtualDoc.isShaderLab ? virtualDoc.virtualHlsl : text;
   const hlslStrippedLines = stripCommentsAndStringsByLine(hlslTargetText.split(/\r?\n/));
-  const docUriStr = doc.uri.toString();
-  const docKey = normalizePathKey(docUriStr);
   const hasCgIncludes = Boolean(shaderGraph.getResolver().getContext().cgIncludesPath);
   const hasAllIncludesResolved =
-    shaderGraph !== undefined &&
-    shaderGraph
-      .collectReachableFiles(docUriStr)
-      .unresolvedIncludes.filter((u) => {
-        if (u.fromUri !== docUriStr && normalizePathKey(u.fromFile) !== docKey) return false;
-        if (!hasCgIncludes && isBuiltInUnityCginc(u.includePath)) return false;
-        return true;
-      }).length === 0;
+    reachableWalk.unresolvedIncludes.filter((u) => {
+      if (u.fromUri !== docUriStr && normalizePathKey(u.fromFile) !== docKey) return false;
+      if (!hasCgIncludes && isBuiltInUnityCginc(u.includePath)) return false;
+      return true;
+    }).length === 0;
 
   // 1-4a. Structural HLSL syntax checks: () / [] balance and empty RHS / dangling binary operator before ';'
   const syntaxBlockRanges = virtualDoc.isShaderLab
@@ -2015,7 +2021,8 @@ export function collectComputeAndShaderLabDiagnostics(
           } else if (/^#\s*endif\b/.test(trimmedPreproc) && parenBranchStack.length > 0) {
             const top = parenBranchStack.pop()!;
             top.branchEndStacks.push([...parenStack]);
-            parenStack = [...top.branchEndStacks[0]];
+            const unbalanced = top.branchEndStacks.find((s) => s.length !== top.entryStack.length);
+            parenStack = [...(unbalanced ?? top.branchEndStacks[0])];
           }
         }
         continue;
@@ -2107,20 +2114,29 @@ export function collectComputeAndShaderLabDiagnostics(
     }
   }
 
-  // Collect locally declared function/macro names so same-file helpers are never flagged
-  const localDeclaredNames = new Set<string>();
+  // Collect locally declared function/macro names with declaration line so Pass isolation is respected
+  const localDeclaredLines = new Map<string, number[]>();
+  const addLocalDecl = (name: string, declLine: number): void => {
+    let arr = localDeclaredLines.get(name);
+    if (!arr) {
+      arr = [];
+      localDeclaredLines.set(name, arr);
+    }
+    arr.push(declLine);
+  };
   const localDeclRe =
     /(?:^|\s)(?:void|bool|int|uint|float|half|real|double|fixed|min16float|struct|[A-Za-z_][A-Za-z0-9_]*(?:<[A-Za-z0-9_,\s]+>)?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/;
   const defineDeclRe = /^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)/;
-  for (const hlslLine of hlslStrippedLines) {
+  for (let declLineIdx = 0; declLineIdx < hlslStrippedLines.length; declLineIdx++) {
+    const hlslLine = hlslStrippedLines[declLineIdx];
     const dm = defineDeclRe.exec(hlslLine);
     if (dm) {
-      localDeclaredNames.add(dm[1]);
+      addLocalDecl(dm[1], declLineIdx);
       continue;
     }
     const fm = localDeclRe.exec(hlslLine);
     if (fm && fm[1]) {
-      localDeclaredNames.add(fm[1]);
+      addLocalDecl(fm[1], declLineIdx);
     }
   }
 
@@ -2158,12 +2174,21 @@ export function collectComputeAndShaderLabDiagnostics(
         continue;
       }
 
+      const isLocallyDeclaredInPass = (localDeclaredLines.get(fnName) ?? []).some((declLine) =>
+        isLineVisibleInPass(currentBlocks, declLine, lineIdx),
+      );
       if (
         hasAllIncludesResolved &&
         !HLSL_KNOWN_CALLABLE_NAMES.has(fnName) &&
-        !localDeclaredNames.has(fnName)
+        !isLocallyDeclaredInPass
       ) {
-        const visibleMatches = reachableSymbolMap.get(fnName) ?? [];
+        const rawMatches = reachableSymbolMap.get(fnName) ?? [];
+        const visibleMatches = rawMatches.filter(
+          (sym) =>
+            (sym.kind === 'function' || sym.kind === 'macro' || sym.kind === 'struct') &&
+            ((normalizePathKey(sym.uri) !== docKey && sym.uri !== currentFile?.uri) ||
+              isLineVisibleInPass(currentBlocks, sym.line, lineIdx)),
+        );
         if (visibleMatches.length === 0) {
           diags.push(
             new vscode.Diagnostic(

@@ -31,6 +31,7 @@ interface FileStatSnapshot {
   filePath: string;
   mtimeMs: number;
   size: number;
+  isDirectory: boolean;
 }
 
 interface CachedResolutionEntry {
@@ -827,7 +828,8 @@ function areFileStatsValid(fileStats: FileStatSnapshot[]): boolean {
   for (const snap of fileStats) {
     try {
       const st = fs.statSync(snap.filePath);
-      if (!st.isFile() || st.mtimeMs !== snap.mtimeMs || st.size !== snap.size) {
+      const kindMatches = snap.isDirectory ? st.isDirectory() : st.isFile();
+      if (!kindMatches || st.mtimeMs !== snap.mtimeMs || st.size !== snap.size) {
         return false;
       }
     } catch {
@@ -846,6 +848,7 @@ function snapshotFileStats(filePaths: string[]): FileStatSnapshot[] {
         filePath,
         mtimeMs: st.mtimeMs,
         size: st.size,
+        isDirectory: st.isDirectory(),
       });
     } catch {
       // Skip unstatable file

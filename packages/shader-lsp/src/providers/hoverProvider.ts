@@ -8,6 +8,7 @@ import {
 import { ShaderDefinitionProvider } from './definitionProvider.ts';
 import { detectShaderLabContext, SHADERLAB_HOVER_DOCS } from '../parser/shaderLabContext.ts';
 import { UNITY_BUILTIN_MACROS } from '../parser/unityHlslMacroPrepass.ts';
+import { normalizePathKey } from '../vfs/virtualPathResolver.ts';
 
 export class ShaderHoverProvider {
   private readonly graph: IncludeDependencyGraph;
@@ -23,19 +24,19 @@ export class ShaderHoverProvider {
   public setActiveKeywords(keywords: Iterable<string>, documentUri?: string): void {
     const next = new Set(keywords);
     if (documentUri) {
-      this.activeKeywordsByUri.set(this.graph.normalizeFilePath(documentUri), next);
+      this.activeKeywordsByUri.set(normalizePathKey(documentUri), next);
     } else {
       this.activeKeywords = next;
     }
   }
 
   public clearActiveKeywords(documentUri: string): void {
-    this.activeKeywordsByUri.delete(this.graph.normalizeFilePath(documentUri));
+    this.activeKeywordsByUri.delete(normalizePathKey(documentUri));
   }
 
   public getActiveKeywords(documentUri?: string): ReadonlySet<string> {
     if (documentUri) {
-      const perUri = this.activeKeywordsByUri.get(this.graph.normalizeFilePath(documentUri));
+      const perUri = this.activeKeywordsByUri.get(normalizePathKey(documentUri));
       if (perUri) return perUri;
     }
     return this.activeKeywords;
@@ -146,11 +147,19 @@ export class ShaderHoverProvider {
 
     // 3-3. Local variables & function parameters in enclosing scope
     if (!isMemberAccess) {
-      const scope = parsed.localVarScopes.find(
-        (sc) => position.line >= sc.startLine && position.line <= sc.endLine && sc.declarations.has(word),
-      );
-      const localDecl = scope?.declarations.get(word);
-      if (localDecl && position.line >= localDecl.line) {
+      let localDecl:
+        | { line: number; column: number; kind: string; signature: string }
+        | undefined;
+      for (const sc of parsed.localVarScopes) {
+        if (position.line >= sc.startLine && position.line <= sc.endLine) {
+          const candidate = sc.declarations.get(word);
+          if (candidate && position.line >= candidate.line) {
+            localDecl = candidate;
+            break;
+          }
+        }
+      }
+      if (localDecl) {
         const declaredIn = this.formatVirtualLocation(parsed.uri, projectRoot);
         const roleLabel = localDecl.kind === 'parameter' ? '함수 파라미터' : '로컬 변수';
         return {

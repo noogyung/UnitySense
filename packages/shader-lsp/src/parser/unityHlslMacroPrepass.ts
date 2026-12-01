@@ -379,6 +379,7 @@ export class UnityHlslMacroPrepass {
     const lineMap: number[] = [];
     const synthesizedSymbols: HlslSymbolEntry[] = [];
     let inBlockComment = false;
+    let inDefineContinuation = false;
 
     for (let i = 0; i < rawLines.length; i++) {
       const rawLine = rawLines[i];
@@ -387,8 +388,10 @@ export class UnityHlslMacroPrepass {
       lineMap.push(i);
 
       const isPreprocLine = /^\s*#/.test(line);
+      const isDefineLine = /^\s*#\s*define\b/.test(line);
+      const skipPrepass = isPreprocLine || inDefineContinuation;
       const transformed = transformCodeSegments(line, inBlockComment, (codeSegment, segmentStartCol) => {
-        if (isPreprocLine) {
+        if (skipPrepass) {
           return codeSegment;
         }
 
@@ -538,9 +541,6 @@ export class UnityHlslMacroPrepass {
           .replace(
             /(?<![.\w])(half|real|fixed)([234](?:x[234])?)?\b/g,
             (full, _base: string, dims: string | undefined, offset: number, str: string) => {
-              if (dims) {
-                return `float${dims}`;
-              }
               const after = str.slice(offset + full.length);
               const before = str.slice(0, offset);
               if (
@@ -549,7 +549,7 @@ export class UnityHlslMacroPrepass {
                 (/\(\s*$/.test(before) && /^\s*\)/.test(after)) ||
                 (/<\s*$/.test(before) && /^\s*[>,]/.test(after))
               ) {
-                return 'float';
+                return dims ? `float${dims}` : 'float';
               }
               return full;
             },
@@ -561,6 +561,11 @@ export class UnityHlslMacroPrepass {
       });
 
       inBlockComment = transformed.inBlockComment;
+      if (isDefineLine || inDefineContinuation) {
+        inDefineContinuation = line.trimEnd().endsWith('\\');
+      } else {
+        inDefineContinuation = false;
+      }
       outLines.push(hasCr ? `${transformed.result}\r` : transformed.result);
     }
 
