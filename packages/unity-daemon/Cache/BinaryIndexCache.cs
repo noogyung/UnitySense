@@ -3,8 +3,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Linq;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityBrain.Daemon.Indexing;
@@ -41,37 +39,35 @@ public sealed record IndexRebuildResultDto(
     int IndexedAssets,
     double ElapsedMs);
 
+internal sealed record CachedMetaEntry(
+    string MetaRelPath,
+    long LastWriteUtcTicks,
+    long Length,
+    string Guid,
+    string AssetRelPath);
+
+internal sealed record CachedAssetEntry(
+    string AssetPath,
+    long LastWriteUtcTicks,
+    long Length,
+    AssetDocumentIndex Document);
+
 public sealed class BinaryIndexCache : IDisposable
 {
-    private const uint MagicHeader = 0x58494255; // "UBIX" little-endian
-    private const uint FormatVersion = 4;
-    private const int ChecksumByteLength = 32;
-
     private readonly object _stateLock = new();
     private readonly SemaphoreSlim _rebuildLock = new(1, 1);
+    private readonly BinaryIndexQueryEngine _queryEngine;
     private Dictionary<string, CachedAssetEntry> _assetEntries = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, CachedMetaEntry> _metaEntries = new(StringComparer.OrdinalIgnoreCase);
-
-    private Dictionary<string, List<AssetUsageLocationDto>> _usagesByScriptGuid = new(StringComparer.OrdinalIgnoreCase);
-    private Dictionary<string, List<(string TargetScriptGuid, string TargetTypeName, AssetUsageLocationDto Location)>> _callbacksByMethod = new(StringComparer.Ordinal);
-    private Dictionary<string, List<SerializedFieldValueEntryDto>> _fieldsByScriptGuid = new(StringComparer.OrdinalIgnoreCase);
 
     private bool _loadedFromDisk;
     private string _state = "idle";
     private double _lastBuildMs;
 
-    private sealed record CachedMetaEntry(
-        string MetaRelPath,
-        long LastWriteUtcTicks,
-        long Length,
-        string Guid,
-        string AssetRelPath);
-
-    private sealed record CachedAssetEntry(
-        string AssetPath,
-        long LastWriteUtcTicks,
-        long Length,
-        AssetDocumentIndex Document);
+    public BinaryIndexCache()
+    {
+        _queryEngine = new BinaryIndexQueryEngine(_stateLock);
+    }
 
     public void Dispose()
     {
@@ -127,7 +123,7 @@ public sealed class BinaryIndexCache : IDisposable
 
                 if (!_loadedFromDisk && prevAssets.Count == 0 && prevMetas.Count == 0 && File.Exists(cacheFilePath))
                 {
-                    if (TryLoadFromBinary(cacheFilePath, out var diskLoadedMetas, out var diskLoadedAssets))
+                    if (BinaryIndexSerializer.TryLoadFromBinary(cacheFilePath, out var diskLoadedMetas, out var diskLoadedAssets))
                     {
                         prevMetas = diskLoadedMetas;
                         prevAssets = diskLoadedAssets;
@@ -268,14 +264,21 @@ public sealed class BinaryIndexCache : IDisposable
                               !File.Exists(cacheFilePath);
 
             // 3. Build fast lookup tables + atomic swap + persist binary cache when dirty
-            BuildLookupTablesAndSwap(nextAssets, nextMetas, sw.Elapsed.TotalMilliseconds);
+            var tables = BinaryIndexQueryEngine.BuildLookupTables(nextAssets);
+            lock (_stateLock)
+            {
+                _assetEntries = nextAssets;
+                _metaEntries = nextMetas;
+                _queryEngine.SetTablesUnsafe(tables);
+                _lastBuildMs = sw.Elapsed.TotalMilliseconds;
+            }
             _loadedFromDisk = true;
 
             if (cacheDirty)
             {
                 try
                 {
-                    SaveToBinary(cacheFilePath, nextMetas, nextAssets);
+                    BinaryIndexSerializer.SaveToBinary(cacheFilePath, nextMetas, nextAssets);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -313,624 +316,19 @@ public sealed class BinaryIndexCache : IDisposable
     }
 
     public List<AssetUsageLocationDto> FindByScriptGuid(string scriptGuid)
-    {
-        if (string.IsNullOrWhiteSpace(scriptGuid)) return new List<AssetUsageLocationDto>();
-        lock (_stateLock)
-        {
-            return _usagesByScriptGuid.TryGetValue(scriptGuid.Trim(), out var list)
-                ? new List<AssetUsageLocationDto>(list)
-                : new List<AssetUsageLocationDto>();
-        }
-    }
+        => _queryEngine.FindByScriptGuid(scriptGuid);
 
     public List<AssetUsageLocationDto> FindByMethod(string? scriptGuid, string? className, string methodName)
-    {
-        if (string.IsNullOrWhiteSpace(methodName)) return new List<AssetUsageLocationDto>();
-        string trimmedMethod = methodName.Trim();
-        string? trimmedGuid = string.IsNullOrWhiteSpace(scriptGuid) ? null : scriptGuid.Trim();
-        string? trimmedClass = string.IsNullOrWhiteSpace(className) ? null : className.Trim();
-
-        lock (_stateLock)
-        {
-            return FindByMethodCore(trimmedGuid, trimmedClass, trimmedMethod);
-        }
-    }
+        => _queryEngine.FindByMethod(scriptGuid, className, methodName);
 
     public Dictionary<string, List<AssetUsageLocationDto>> FindByMethods(
         string? guid,
         string? className,
         IReadOnlyList<string> methodNames)
-    {
-        var results = new Dictionary<string, List<AssetUsageLocationDto>>(StringComparer.Ordinal);
-        if (methodNames == null || methodNames.Count == 0)
-        {
-            return results;
-        }
-
-        string? trimmedGuid = string.IsNullOrWhiteSpace(guid) ? null : guid.Trim();
-        string? trimmedClass = string.IsNullOrWhiteSpace(className) ? null : className.Trim();
-
-        lock (_stateLock)
-        {
-            foreach (var rawMethod in methodNames)
-            {
-                if (string.IsNullOrWhiteSpace(rawMethod)) continue;
-                string trimmedMethod = rawMethod.Trim();
-                if (results.ContainsKey(trimmedMethod)) continue;
-                results[trimmedMethod] = FindByMethodCore(trimmedGuid, trimmedClass, trimmedMethod);
-            }
-        }
-        return results;
-    }
-
-    private List<AssetUsageLocationDto> FindByMethodCore(string? trimmedGuid, string? trimmedClass, string trimmedMethod)
-    {
-        var results = new List<AssetUsageLocationDto>();
-        if (!_callbacksByMethod.TryGetValue(trimmedMethod, out var entries))
-        {
-            return results;
-        }
-
-        foreach (var entry in entries)
-        {
-            bool guidMatch = trimmedGuid != null &&
-                             !string.IsNullOrEmpty(entry.TargetScriptGuid) &&
-                             string.Equals(entry.TargetScriptGuid, trimmedGuid, StringComparison.OrdinalIgnoreCase);
-
-            bool classMatch = trimmedClass != null &&
-                              !string.IsNullOrEmpty(entry.TargetTypeName) &&
-                              string.Equals(entry.TargetTypeName, trimmedClass, StringComparison.Ordinal);
-
-            if (trimmedGuid == null && trimmedClass == null)
-            {
-                results.Add(entry.Location);
-            }
-            else if (guidMatch || (string.IsNullOrEmpty(entry.TargetScriptGuid) && classMatch) ||
-                     (trimmedGuid == null && classMatch))
-            {
-                results.Add(entry.Location);
-            }
-        }
-        return results;
-    }
+        => _queryEngine.FindByMethods(guid, className, methodNames);
 
     public List<SerializedFieldValueEntryDto> GetSerializedValues(string scriptGuid, string? fieldName = null)
-    {
-        if (string.IsNullOrWhiteSpace(scriptGuid)) return new List<SerializedFieldValueEntryDto>();
-        lock (_stateLock)
-        {
-            if (!_fieldsByScriptGuid.TryGetValue(scriptGuid.Trim(), out var list))
-            {
-                return new List<SerializedFieldValueEntryDto>();
-            }
-
-            if (string.IsNullOrWhiteSpace(fieldName))
-            {
-                return new List<SerializedFieldValueEntryDto>(list);
-            }
-
-            return list
-                .Where(f => string.Equals(f.FieldName, fieldName.Trim(), StringComparison.Ordinal))
-                .ToList();
-        }
-    }
-
-    private void BuildLookupTablesAndSwap(
-        Dictionary<string, CachedAssetEntry> nextAssets,
-        Dictionary<string, CachedMetaEntry> nextMetas,
-        double elapsedMs)
-    {
-        var usagesByGuid = new Dictionary<string, List<AssetUsageLocationDto>>(StringComparer.OrdinalIgnoreCase);
-        var callbacksByMethod = new Dictionary<string, List<(string, string, AssetUsageLocationDto)>>(StringComparer.Ordinal);
-        var fieldsByGuid = new Dictionary<string, List<SerializedFieldValueEntryDto>>(StringComparer.OrdinalIgnoreCase);
-
-        var componentScriptMap = new Dictionary<(string AssetGuid, string FileId), string>();
-        var prefabParentMap = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        var correspondingSourceMap = new Dictionary<(string AssetGuid, string FileId), (string SourceGuid, string SourceFileId)>();
-        foreach (var entry in nextAssets.Values)
-        {
-            var doc = entry.Document;
-            if (string.IsNullOrEmpty(doc.AssetGuid)) continue;
-            string normalizedDocGuid = doc.AssetGuid.ToLowerInvariant();
-            if (doc.SourcePrefabGuids != null && doc.SourcePrefabGuids.Count > 0)
-            {
-                if (!prefabParentMap.TryGetValue(normalizedDocGuid, out var parents))
-                {
-                    parents = new List<string>(doc.SourcePrefabGuids.Count);
-                    prefabParentMap[normalizedDocGuid] = parents;
-                }
-                foreach (var parentGuid in doc.SourcePrefabGuids)
-                {
-                    if (!string.IsNullOrEmpty(parentGuid) &&
-                        !parents.Contains(parentGuid, StringComparer.OrdinalIgnoreCase))
-                    {
-                        parents.Add(parentGuid);
-                    }
-                }
-            }
-            if (doc.CorrespondingSources != null)
-            {
-                foreach (var corr in doc.CorrespondingSources)
-                {
-                    if (!string.IsNullOrEmpty(corr.FileId) &&
-                        !string.IsNullOrEmpty(corr.SourceGuid) &&
-                        !string.IsNullOrEmpty(corr.SourceFileId))
-                    {
-                        correspondingSourceMap[(normalizedDocGuid, corr.FileId)] =
-                            (corr.SourceGuid.ToLowerInvariant(), corr.SourceFileId);
-                    }
-                }
-            }
-            foreach (var comp in doc.ComponentUsages)
-            {
-                if (comp.UsageKind == "component" &&
-                    !string.IsNullOrEmpty(comp.FileId) &&
-                    !string.IsNullOrEmpty(comp.ScriptGuid))
-                {
-                    componentScriptMap[(normalizedDocGuid, comp.FileId)] = comp.ScriptGuid;
-                }
-            }
-        }
-        foreach (var entry in nextAssets.Values)
-        {
-            var doc = entry.Document;
-            if (string.IsNullOrEmpty(doc.AssetGuid)) continue;
-            foreach (var comp in doc.ComponentUsages)
-            {
-                if (comp.UsageKind == "prefabOverride" &&
-                    !string.IsNullOrEmpty(comp.FileId) &&
-                    !string.IsNullOrEmpty(comp.ScriptGuid))
-                {
-                    var key = (doc.AssetGuid.ToLowerInvariant(), comp.FileId);
-                    if (!componentScriptMap.ContainsKey(key))
-                    {
-                        componentScriptMap[key] = comp.ScriptGuid;
-                    }
-                }
-            }
-        }
-
-        string ResolveOverrideScriptGuid(string rawGuid, string fileId)
-        {
-            string current = rawGuid;
-            string currentFileId = fileId;
-            if (string.IsNullOrEmpty(current) || string.IsNullOrEmpty(currentFileId))
-            {
-                return current;
-            }
-            for (int hop = 0; hop < 8; hop++)
-            {
-                string normalizedCurrent = current.ToLowerInvariant();
-                if (componentScriptMap.TryGetValue((normalizedCurrent, currentFileId), out var next) &&
-                    !string.Equals(next, current, StringComparison.OrdinalIgnoreCase))
-                {
-                    current = next;
-                    continue;
-                }
-                if (correspondingSourceMap.TryGetValue((normalizedCurrent, currentFileId), out var corr) &&
-                    (!string.Equals(corr.SourceGuid, current, StringComparison.OrdinalIgnoreCase) ||
-                     !string.Equals(corr.SourceFileId, currentFileId, StringComparison.Ordinal)))
-                {
-                    current = corr.SourceGuid;
-                    currentFileId = corr.SourceFileId;
-                    continue;
-                }
-                if (prefabParentMap.TryGetValue(normalizedCurrent, out var parentPrefabs))
-                {
-                    string? matchedParent = null;
-                    if (parentPrefabs.Count == 1)
-                    {
-                        matchedParent = parentPrefabs[0];
-                    }
-                    else
-                    {
-                        foreach (var candidate in parentPrefabs)
-                        {
-                            string normCandidate = candidate.ToLowerInvariant();
-                            if (componentScriptMap.ContainsKey((normCandidate, currentFileId)) ||
-                                correspondingSourceMap.ContainsKey((normCandidate, currentFileId)) ||
-                                prefabParentMap.ContainsKey(normCandidate))
-                            {
-                                matchedParent = candidate;
-                                break;
-                            }
-                        }
-                    }
-                    if (!string.IsNullOrEmpty(matchedParent) &&
-                        !string.Equals(matchedParent, current, StringComparison.OrdinalIgnoreCase))
-                    {
-                        current = matchedParent;
-                        continue;
-                    }
-                }
-                break;
-            }
-            return current;
-        }
-
-        foreach (var entry in nextAssets.Values)
-        {
-            var doc = entry.Document;
-
-            foreach (var comp in doc.ComponentUsages)
-            {
-                string effectiveScriptGuid =
-                    comp.UsageKind == "prefabOverride"
-                        ? ResolveOverrideScriptGuid(comp.ScriptGuid, comp.FileId)
-                        : comp.ScriptGuid;
-
-                if (!usagesByGuid.TryGetValue(effectiveScriptGuid, out var list))
-                {
-                    list = new List<AssetUsageLocationDto>();
-                    usagesByGuid[effectiveScriptGuid] = list;
-                }
-
-                list.Add(new AssetUsageLocationDto(
-                    doc.AssetPath,
-                    doc.AssetType,
-                    doc.AssetGuid,
-                    comp.GameObjectPath,
-                    comp.FileId,
-                    comp.Line,
-                    comp.UsageKind,
-                    null,
-                    comp.SerializedValues.Count > 0 ? comp.SerializedValues : null));
-            }
-
-            foreach (var cb in doc.EventCallbacks)
-            {
-                if (!callbacksByMethod.TryGetValue(cb.MethodName, out var list))
-                {
-                    list = new List<(string, string, AssetUsageLocationDto)>();
-                    callbacksByMethod[cb.MethodName] = list;
-                }
-
-                string effectiveTargetGuid = !string.IsNullOrEmpty(cb.TargetFileId)
-                    ? ResolveOverrideScriptGuid(cb.TargetScriptGuid, cb.TargetFileId)
-                    : cb.TargetScriptGuid;
-
-                var loc = new AssetUsageLocationDto(
-                    doc.AssetPath,
-                    doc.AssetType,
-                    doc.AssetGuid,
-                    cb.GameObjectPath,
-                    cb.FileId,
-                    cb.Line,
-                    "unityEventCallback",
-                    cb.MethodName,
-                    null);
-                list.Add((effectiveTargetGuid, cb.TargetTypeName, loc));
-            }
-
-            foreach (var sv in doc.SerializedValues)
-            {
-                if (doc.AssetType != "scene" && doc.AssetType != "prefab" && doc.AssetType != "asset")
-                {
-                    continue;
-                }
-
-                string effectiveScriptGuid = ResolveOverrideScriptGuid(sv.ScriptGuid, sv.FileId);
-                if (!fieldsByGuid.TryGetValue(effectiveScriptGuid, out var list))
-                {
-                    list = new List<SerializedFieldValueEntryDto>();
-                    fieldsByGuid[effectiveScriptGuid] = list;
-                }
-
-                list.Add(new SerializedFieldValueEntryDto(
-                    sv.FieldName,
-                    sv.Value,
-                    doc.AssetPath,
-                    doc.AssetType,
-                    sv.GameObjectPath,
-                    sv.FileId,
-                    sv.Line));
-            }
-        }
-
-        lock (_stateLock)
-        {
-            _assetEntries = nextAssets;
-            _metaEntries = nextMetas;
-            _usagesByScriptGuid = usagesByGuid;
-            _callbacksByMethod = callbacksByMethod;
-            _fieldsByScriptGuid = fieldsByGuid;
-            _lastBuildMs = elapsedMs;
-        }
-    }
-
-    private static void SaveToBinary(
-        string cacheFilePath,
-        Dictionary<string, CachedMetaEntry> metas,
-        Dictionary<string, CachedAssetEntry> assets)
-    {
-        string? dir = Path.GetDirectoryName(cacheFilePath);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        string tempPath = $"{cacheFilePath}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            using (var ms = new MemoryStream(capacity: 65536))
-            using (var writer = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))
-            {
-                writer.Write(MagicHeader);
-                writer.Write(FormatVersion);
-
-                writer.Write(metas.Count);
-                foreach (var m in metas.Values)
-                {
-                    writer.Write(m.MetaRelPath);
-                    writer.Write(m.LastWriteUtcTicks);
-                    writer.Write(m.Length);
-                    writer.Write(m.Guid);
-                    writer.Write(m.AssetRelPath);
-                }
-
-                writer.Write(assets.Count);
-                foreach (var a in assets.Values)
-                {
-                    writer.Write(a.AssetPath);
-                    writer.Write(a.LastWriteUtcTicks);
-                    writer.Write(a.Length);
-                    writer.Write(a.Document.AssetType);
-                    writer.Write(a.Document.AssetGuid);
-
-                    writer.Write(a.Document.ComponentUsages.Count);
-                    foreach (var c in a.Document.ComponentUsages)
-                    {
-                        writer.Write(c.ScriptGuid);
-                        writer.Write(c.GameObjectPath);
-                        writer.Write(c.FileId);
-                        writer.Write(c.Line);
-                        writer.Write(c.UsageKind);
-                        writer.Write(c.SerializedValues.Count);
-                        foreach (var kvp in c.SerializedValues)
-                        {
-                            writer.Write(kvp.Key);
-                            writer.Write(kvp.Value);
-                        }
-                    }
-
-                    writer.Write(a.Document.EventCallbacks.Count);
-                    foreach (var cb in a.Document.EventCallbacks)
-                    {
-                        writer.Write(cb.TargetScriptGuid);
-                        writer.Write(cb.TargetTypeName);
-                        writer.Write(cb.MethodName);
-                        writer.Write(cb.GameObjectPath);
-                        writer.Write(cb.FileId);
-                        writer.Write(cb.Line);
-                        writer.Write(cb.TargetFileId);
-                    }
-
-                    writer.Write(a.Document.SerializedValues.Count);
-                    foreach (var sv in a.Document.SerializedValues)
-                    {
-                        writer.Write(sv.ScriptGuid);
-                        writer.Write(sv.FieldName);
-                        writer.Write(sv.Value);
-                        writer.Write(sv.GameObjectPath);
-                        writer.Write(sv.FileId);
-                        writer.Write(sv.Line);
-                    }
-
-                    var srcPrefabs = a.Document.SourcePrefabGuids;
-                    writer.Write(srcPrefabs?.Count ?? 0);
-                    if (srcPrefabs != null)
-                    {
-                        foreach (var sp in srcPrefabs)
-                        {
-                            writer.Write(sp);
-                        }
-                    }
-
-                    var corrSources = a.Document.CorrespondingSources;
-                    writer.Write(corrSources?.Count ?? 0);
-                    if (corrSources != null)
-                    {
-                        foreach (var cs in corrSources)
-                        {
-                            writer.Write(cs.FileId);
-                            writer.Write(cs.SourceGuid);
-                            writer.Write(cs.SourceFileId);
-                        }
-                    }
-                }
-
-                writer.Flush();
-                byte[] payload = ms.GetBuffer();
-                int payloadLength = (int)ms.Length;
-                byte[] checksum = SHA256.HashData(payload.AsSpan(0, payloadLength));
-
-                using var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536);
-                fs.Write(payload, 0, payloadLength);
-                fs.Write(checksum, 0, checksum.Length);
-                fs.Flush();
-            }
-
-            MoveWithRetry(tempPath, cacheFilePath);
-        }
-        finally
-        {
-            try
-            {
-                if (File.Exists(tempPath)) File.Delete(tempPath);
-            }
-            catch
-            {
-                // Ignore temp cleanup failure
-            }
-        }
-    }
-
-    private static void MoveWithRetry(string sourcePath, string destinationPath)
-    {
-        const int maxAttempts = 5;
-        for (int attempt = 1; attempt <= maxAttempts; attempt++)
-        {
-            try
-            {
-                File.Move(sourcePath, destinationPath, overwrite: true);
-                return;
-            }
-            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < maxAttempts)
-            {
-                Thread.Sleep(15 * attempt);
-            }
-        }
-    }
-
-    private static bool TryValidateCount(int count, long remainingBytes)
-    {
-        return count >= 0 && count <= remainingBytes && count <= 5_000_000;
-    }
-
-    private static bool TryLoadFromBinary(
-        string cacheFilePath,
-        out Dictionary<string, CachedMetaEntry> metasOut,
-        out Dictionary<string, CachedAssetEntry> assetsOut)
-    {
-        metasOut = new Dictionary<string, CachedMetaEntry>(StringComparer.OrdinalIgnoreCase);
-        assetsOut = new Dictionary<string, CachedAssetEntry>(StringComparer.OrdinalIgnoreCase);
-
-        try
-        {
-            byte[] allBytes = File.ReadAllBytes(cacheFilePath);
-            if (allBytes.Length < 16 + ChecksumByteLength)
-            {
-                return false;
-            }
-
-            int payloadLength = allBytes.Length - ChecksumByteLength;
-            ReadOnlySpan<byte> payloadSpan = allBytes.AsSpan(0, payloadLength);
-            ReadOnlySpan<byte> storedChecksum = allBytes.AsSpan(payloadLength, ChecksumByteLength);
-            Span<byte> actualChecksum = stackalloc byte[ChecksumByteLength];
-            SHA256.HashData(payloadSpan, actualChecksum);
-            if (!CryptographicOperations.FixedTimeEquals(storedChecksum, actualChecksum))
-            {
-                return false;
-            }
-
-            using var fs = new MemoryStream(allBytes, 0, payloadLength, writable: false);
-            using var reader = new BinaryReader(fs);
-
-            if (reader.ReadUInt32() != MagicHeader || reader.ReadUInt32() != FormatVersion)
-            {
-                return false;
-            }
-
-            int metaCount = reader.ReadInt32();
-            if (!TryValidateCount(metaCount, fs.Length - fs.Position)) return false;
-            var metas = new Dictionary<string, CachedMetaEntry>(metaCount, StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < metaCount; i++)
-            {
-                string metaRel = reader.ReadString();
-                long ticks = reader.ReadInt64();
-                long len = reader.ReadInt64();
-                string guid = reader.ReadString();
-                string assetRel = reader.ReadString();
-                metas[metaRel] = new CachedMetaEntry(metaRel, ticks, len, guid, assetRel);
-            }
-
-            int assetCount = reader.ReadInt32();
-            if (!TryValidateCount(assetCount, fs.Length - fs.Position)) return false;
-            var assets = new Dictionary<string, CachedAssetEntry>(assetCount, StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < assetCount; i++)
-            {
-                string assetPath = reader.ReadString();
-                long ticks = reader.ReadInt64();
-                long len = reader.ReadInt64();
-                string assetType = reader.ReadString();
-                string assetGuid = reader.ReadString();
-
-                int compCount = reader.ReadInt32();
-                if (!TryValidateCount(compCount, fs.Length - fs.Position)) return false;
-                var comps = new List<ComponentUsageRecord>(compCount);
-                for (int c = 0; c < compCount; c++)
-                {
-                    string sGuid = reader.ReadString();
-                    string goPath = reader.ReadString();
-                    string fileId = reader.ReadString();
-                    int line = reader.ReadInt32();
-                    string usageKind = reader.ReadString();
-                    int dictCount = reader.ReadInt32();
-                    if (!TryValidateCount(dictCount, fs.Length - fs.Position)) return false;
-                    var dict = new Dictionary<string, string>(dictCount, StringComparer.Ordinal);
-                    for (int d = 0; d < dictCount; d++)
-                    {
-                        string k = reader.ReadString();
-                        string v = reader.ReadString();
-                        dict[k] = v;
-                    }
-                    comps.Add(new ComponentUsageRecord(sGuid, goPath, fileId, line, usageKind, dict));
-                }
-
-                int cbCount = reader.ReadInt32();
-                if (!TryValidateCount(cbCount, fs.Length - fs.Position)) return false;
-                var cbs = new List<EventCallbackRecord>(cbCount);
-                for (int c = 0; c < cbCount; c++)
-                {
-                    string tGuid = reader.ReadString();
-                    string tType = reader.ReadString();
-                    string mName = reader.ReadString();
-                    string goPath = reader.ReadString();
-                    string fileId = reader.ReadString();
-                    int line = reader.ReadInt32();
-                    string tFileId = reader.ReadString();
-                    cbs.Add(new EventCallbackRecord(tGuid, tType, mName, goPath, fileId, line, tFileId));
-                }
-
-                int svCount = reader.ReadInt32();
-                if (!TryValidateCount(svCount, fs.Length - fs.Position)) return false;
-                var svs = new List<SerializedValueRecord>(svCount);
-                for (int s = 0; s < svCount; s++)
-                {
-                    string sGuid = reader.ReadString();
-                    string fName = reader.ReadString();
-                    string val = reader.ReadString();
-                    string goPath = reader.ReadString();
-                    string fileId = reader.ReadString();
-                    int line = reader.ReadInt32();
-                    svs.Add(new SerializedValueRecord(sGuid, fName, val, goPath, fileId, line));
-                }
-
-                int srcPrefabCount = reader.ReadInt32();
-                if (!TryValidateCount(srcPrefabCount, fs.Length - fs.Position)) return false;
-                var srcPrefabs = new List<string>(srcPrefabCount);
-                for (int p = 0; p < srcPrefabCount; p++)
-                {
-                    srcPrefabs.Add(reader.ReadString());
-                }
-
-                int corrCount = reader.ReadInt32();
-                if (!TryValidateCount(corrCount, fs.Length - fs.Position)) return false;
-                var corrSources = new List<CorrespondingSourceRecord>(corrCount);
-                for (int c = 0; c < corrCount; c++)
-                {
-                    string fid = reader.ReadString();
-                    string sGuid = reader.ReadString();
-                    string sFileId = reader.ReadString();
-                    corrSources.Add(new CorrespondingSourceRecord(fid, sGuid, sFileId));
-                }
-
-                assets[assetPath] = new CachedAssetEntry(
-                    assetPath,
-                    ticks,
-                    len,
-                    new AssetDocumentIndex(assetPath, assetType, assetGuid, comps, cbs, svs, srcPrefabs, corrSources));
-            }
-
-            metasOut = metas;
-            assetsOut = assets;
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+        => _queryEngine.GetSerializedValues(scriptGuid, fieldName);
 
     private static bool IsIndexableYamlAsset(string fileName)
     {
