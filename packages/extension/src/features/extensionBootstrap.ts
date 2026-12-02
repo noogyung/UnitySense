@@ -1,8 +1,7 @@
-import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import * as vscode from 'vscode';
-import type { ProjectSettingsCache, UnityApiDatabase, UnityProjectContext } from '../contracts/index.ts';
+import { loadUnityApiDatabase } from '../completion/events/unityEventCatalog.ts';
+import type { ProjectSettingsCache, UnityProjectContext } from '../contracts/index.ts';
 import { UnityProjectContextManager } from '../core/unityProjectContext.ts';
 import { sharedWorkspaceFileIndex } from '../core/workspaceFileIndex.ts';
 import { CodeAutoIndentManager, registerAutoIndentCommand } from '../editor/codeAutoIndent.ts';
@@ -22,34 +21,7 @@ export function setUnityProjectContextKey(enabled: boolean): void {
   }
 }
 
-function getModuleDir(): string {
-  if (typeof __dirname === 'string') return __dirname;
-  return import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd();
-}
-
-/** Loads the bundled `resources/unity-api.json` database, falling back to an empty schema. */
-export function loadUnityApiDatabase(extensionPath: string): UnityApiDatabase {
-  const here = getModuleDir();
-  const candidates = [
-    path.join(extensionPath, 'resources', 'unity-api.json'),
-    path.resolve(here, '..', 'resources', 'unity-api.json'),
-    path.resolve(here, '..', '..', 'resources', 'unity-api.json'),
-    path.resolve(here, '..', '..', '..', 'resources', 'unity-api.json'),
-  ];
-  for (const candidate of candidates) {
-    if (!fs.existsSync(candidate)) continue;
-    try {
-      return JSON.parse(fs.readFileSync(candidate, 'utf8')) as UnityApiDatabase;
-    } catch {
-      // Try next candidate
-    }
-  }
-  return {
-    schemaVersion: 1,
-    generatedAt: new Date().toISOString(),
-    types: [],
-  };
-}
+export { loadUnityApiDatabase };
 
 /** Creates a disposable debouncer that cancels pending timers on extension teardown. */
 export function createDebouncer(delayMs: number, disposables: vscode.Disposable[]): (fn: () => void) => void {

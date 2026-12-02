@@ -5,6 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createMessageConnection, type MessageConnection } from 'vscode-jsonrpc';
 import { StreamMessageReader, StreamMessageWriter } from 'vscode-jsonrpc/node.js';
+import { readMetaGuidAsync } from '../core/metaGuidReader.ts';
 
 export interface DaemonClientTransport {
   sendRequest<T = unknown>(method: string, params?: unknown): Promise<T>;
@@ -230,13 +231,6 @@ export function createPassThroughPair(): {
   };
 }
 
-export async function readMetaGuid(assetFilePath: string): Promise<string | null> {
-  const metaPath = `${assetFilePath}.meta`;
-  try {
-    const content = await fs.promises.readFile(metaPath, 'utf8');
-    const match = /^\s*guid:\s*([0-9a-fA-F]{32})\b/m.exec(content);
-    return match ? match[1].toLowerCase() : null;
-  } catch {
-    return null;
-  }
+export function readMetaGuid(assetFilePath: string): Promise<string | null> {
+  return readMetaGuidAsync(assetFilePath);
 }

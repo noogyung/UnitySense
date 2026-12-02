@@ -4,10 +4,6 @@ export {
   evaluateInactivePreprocessorRanges,
   type InactivePreprocessorRange,
 } from './shaderPreprocessorEvaluator.ts';
-export {
-  extractPreprocessorDirectiveKeywordsAtPosition,
-  type PreprocessorKeywordContext,
-} from './shaderDirectiveContext.ts';
 
 export interface PragmaDirectiveInfo {
   line: number;

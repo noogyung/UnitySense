@@ -1,4 +1,5 @@
-import type { PreprocessorKeywordContext, ShaderVariantAnalysis } from './shaderKeywordParser.ts';
+import type { PreprocessorKeywordContext } from './shaderDirectiveContext.ts';
+import type { ShaderVariantAnalysis } from './shaderKeywordParser.ts';
 
 export interface ShaderKeywordStatusSummary {
   text: string;

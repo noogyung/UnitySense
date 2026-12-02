@@ -1,4 +1,4 @@
-import type { GitBlameCommitInfo, GitBlameLineInfo } from './gitBlameParser.ts';
+import type { GitBlameCommitInfo, GitBlameLineInfo } from './gitBlameTypes.ts';
 
 export type GitBlameDateFormat = string;
 

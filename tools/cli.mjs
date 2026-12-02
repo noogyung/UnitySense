@@ -1054,10 +1054,12 @@ function cmdVerifyInvariants() {
     path.join(ROOT, 'packages', 'extension', 'src', 'uitoolkit', 'uiToolkitCatalog.ts'),
     path.join(ROOT, 'packages', 'extension', 'src', 'editor', 'unityEditorLauncher.ts'),
     path.join(ROOT, 'packages', 'extension', 'src', 'asmdef', 'asmdefSchemaAnalyzer.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'git', 'gitBlameTypes.ts'),
     path.join(ROOT, 'packages', 'extension', 'src', 'git', 'gitBlameParser.ts'),
     path.join(ROOT, 'packages', 'extension', 'src', 'git', 'gitBlameFormatter.ts'),
     path.join(ROOT, 'packages', 'extension', 'src', 'git', 'gitBlameRunner.ts'),
     path.join(ROOT, 'packages', 'extension', 'src', 'core', 'csharpLexer.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'core', 'metaGuidReader.ts'),
   ].filter((f) => fs.existsSync(f));
   for (const file of pureFiles) {
     const src = fs.readFileSync(file, 'utf8');
@@ -1072,15 +1074,54 @@ function cmdVerifyInvariants() {
     path.join(ROOT, 'packages', 'extension', 'src'),
     path.join(ROOT, 'packages', 'shader-lsp', 'src'),
   ];
+  const allSolidTsFiles = [];
   for (const dir of solidDirs) {
     if (!fs.existsSync(dir)) continue;
     for (const file of walkFiles(dir, (f) => f.endsWith('.ts'))) {
+      allSolidTsFiles.push(file);
       const lineCount = fs.readFileSync(file, 'utf8').split(/\r?\n/).length;
       if (lineCount > MAX_SOLID_MODULE_LINES) {
         errors.push(
           `[LineRatchet] ${path.relative(ROOT, file)} has ${lineCount} lines (max ${MAX_SOLID_MODULE_LINES}).`,
         );
       }
+    }
+  }
+
+  // 3b. Circular Import Check ([NoCycles])
+  const importGraph = new Map();
+  const relImportRe = /(?:from|export\s+\*\s+from)\s+['"](\.[^'"]+)['"]/g;
+  for (const file of allSolidTsFiles) {
+    const dir = path.dirname(file);
+    const src = fs.readFileSync(file, 'utf8');
+    const deps = [];
+    for (const m of src.matchAll(relImportRe)) {
+      let target = path.resolve(dir, m[1]);
+      if (!fs.existsSync(target) && fs.existsSync(`${target}.ts`)) {
+        target = `${target}.ts`;
+      }
+      deps.push(path.relative(ROOT, target).replace(/\\/g, '/'));
+    }
+    importGraph.set(path.relative(ROOT, file).replace(/\\/g, '/'), deps);
+  }
+  const cycleVisited = new Set();
+  const cycleStack = new Set();
+  const detectCycle = (node, trail) => {
+    cycleVisited.add(node);
+    cycleStack.add(node);
+    for (const dep of importGraph.get(node) || []) {
+      if (cycleStack.has(dep)) {
+        const idx = trail.indexOf(dep);
+        errors.push(`[NoCycles] Circular import detected: ${[...trail.slice(idx), dep].join(' -> ')}`);
+      } else if (!cycleVisited.has(dep) && importGraph.has(dep)) {
+        detectCycle(dep, [...trail, dep]);
+      }
+    }
+    cycleStack.delete(node);
+  };
+  for (const node of importGraph.keys()) {
+    if (!cycleVisited.has(node)) {
+      detectCycle(node, [node]);
     }
   }
 

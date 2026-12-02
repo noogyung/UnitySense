@@ -1,14 +1,16 @@
 import * as vscode from 'vscode';
 import { isShaderFilePath, SHADER_LANGUAGE_IDS } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
 import {
+  extractPreprocessorDirectiveKeywordsAtPosition,
+  type PreprocessorKeywordContext,
+} from './keywords/shaderDirectiveContext.ts';
+import {
   analyzeShaderVariants,
   evaluateInactivePreprocessorRanges,
-  extractPreprocessorDirectiveKeywordsAtPosition,
   parsePragmaDirectiveLine,
   type AnalyzeShaderVariantsOptions,
   type InactivePreprocessorRange,
   type PragmaDirectiveInfo,
-  type PreprocessorKeywordContext,
   type ResolveIncludeTextFn,
   type ResolveIncludeTextResult,
   type ShaderBlockVariantSummary,

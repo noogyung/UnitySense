@@ -1,4 +1,4 @@
-import { maskCSharpCommentsAndStrings } from './csharpCommentStringMasker.ts';
+import { maskCSharpCommentsAndStrings } from '../../core/csharpLexer.ts';
 
 export interface CSharpInactiveRange {
   startLine: number;

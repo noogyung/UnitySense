@@ -5,6 +5,7 @@ import type {
   BuildSceneEntry,
   InputAxisEntry,
 } from '../contracts/index.ts';
+import { readMetaGuidSync } from '../core/metaGuidReader.ts';
 
 export const BUILTIN_UNITY_TAGS = [
   'Untagged',
@@ -287,15 +288,7 @@ export function parseAnimatorControllerYaml(
 }
 
 export function readMetaGuid(assetPath: string): string {
-  const metaPath = `${assetPath}.meta`;
-  if (!fs.existsSync(metaPath)) return '';
-  try {
-    const txt = fs.readFileSync(metaPath, 'utf8');
-    const m = /^guid:\s*([0-9a-fA-F]{32})/m.exec(txt);
-    return m ? m[1] : '';
-  } catch {
-    return '';
-  }
+  return readMetaGuidSync(assetPath) ?? '';
 }
 
 export interface InputActionEntry {

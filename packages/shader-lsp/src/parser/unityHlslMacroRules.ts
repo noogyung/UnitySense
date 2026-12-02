@@ -1,4 +1,7 @@
 import type { HlslSymbolEntry } from '../../../extension/src/contracts/index.ts';
+import { findIdentifierColumn } from './hlslTextUtils.ts';
+
+export { findIdentifierColumn } from './hlslTextUtils.ts';
 
 export interface UnityMacroSpec {
   name: string;
@@ -52,19 +55,6 @@ export const UNITY_BUILTIN_MACROS: readonly UnityMacroSpec[] = [
   { name: 'TEXTURE2D_SHADOW_PARAM', signature: 'TEXTURE2D_SHADOW_PARAM(shadowMap, sampler_shadowMap)', description: 'Expands into Texture2D and SamplerComparisonState parameters.', pipeline: 'CoreRP' },
   { name: 'TEXTURE2D_SHADOW_ARGS', signature: 'TEXTURE2D_SHADOW_ARGS(shadowMap, sampler_shadowMap)', description: 'Forwards shadow Texture2D and SamplerComparisonState arguments.', pipeline: 'CoreRP' },
 ];
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-export function findIdentifierColumn(line: string, name: string, searchStart = 0): number {
-  const start = Math.max(0, Math.min(searchStart, line.length));
-  const re = new RegExp(`\\b${escapeRegExp(name)}\\b`, 'g');
-  re.lastIndex = start;
-  const m = re.exec(line);
-  if (m) return m.index;
-  return line.indexOf(name, start);
-}
 
 export function normalizeMacroCodeSegment(
   codeSegment: string,

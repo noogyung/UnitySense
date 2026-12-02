@@ -1,5 +1,8 @@
 import type { ShaderPropertyEntry } from '../../../extension/src/contracts/index.ts';
+import { computeLineStarts, offsetToPosition } from './hlslTextUtils.ts';
 import { blankShaderCommentsPreservingLayout } from './shaderLexer.ts';
+
+export { computeLineStarts, offsetToPosition } from './hlslTextUtils.ts';
 
 export type ShaderBlockKind = 'HLSLPROGRAM' | 'HLSLINCLUDE' | 'CGPROGRAM' | 'CGINCLUDE';
 
@@ -38,31 +41,6 @@ const BLOCK_PAIRS: Array<{ open: ShaderBlockKind; close: string }> = [
   { open: 'CGPROGRAM', close: 'ENDCG' },
   { open: 'CGINCLUDE', close: 'ENDCG' },
 ];
-
-export function computeLineStarts(text: string): number[] {
-  const starts = [0];
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) === 10) {
-      starts.push(i + 1);
-    }
-  }
-  return starts;
-}
-
-export function offsetToPosition(lineStarts: number[], offset: number): { line: number; column: number } {
-  let low = 0;
-  let high = lineStarts.length;
-  while (low < high) {
-    const mid = Math.floor((low + high) / 2);
-    if (lineStarts[mid] > offset) {
-      high = mid;
-    } else {
-      low = mid + 1;
-    }
-  }
-  const line = Math.max(0, low - 1);
-  return { line, column: offset - lineStarts[line] };
-}
 
 function isIdentCharCode(code: number): boolean {
   return (

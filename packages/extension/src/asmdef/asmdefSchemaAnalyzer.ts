@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizePathKey } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+import { readMetaGuidSync } from '../core/metaGuidReader.ts';
 
 export interface AsmdefRecord {
   name: string;
@@ -92,15 +93,7 @@ export function walkAsmdefFiles(dir: string, out: string[] = []): string[] {
 
 /** Reads the 32-hex GUID from the sibling `.meta` file of an asset, or null if absent. */
 export function readMetaGuid(assetPath: string): string | null {
-  const metaPath = `${assetPath}.meta`;
-  if (!fs.existsSync(metaPath)) return null;
-  try {
-    const content = fs.readFileSync(metaPath, 'utf8');
-    const match = /^\s*guid:\s*([0-9a-fA-F]{32})\b/m.exec(content);
-    return match ? match[1].toLowerCase() : null;
-  } catch {
-    return null;
-  }
+  return readMetaGuidSync(assetPath);
 }
 
 /** Pure (`vscode`-free) `.asmdef`/`.asmref` indexer, reference resolver, and cycle validator. */

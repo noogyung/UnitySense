@@ -1,19 +1,6 @@
-export interface GitBlameCommitInfo {
-  sha: string;
-  shortSha: string;
-  author: string;
-  authorMail: string;
-  authorTime: number; // Unix seconds
-  authorTz: string;
-  summary: string;
-  isUncommitted: boolean;
-}
+import type { GitBlameCommitInfo, GitBlameLineInfo } from './gitBlameTypes.ts';
 
-export interface GitBlameLineInfo {
-  lineNumber: number; // 1-based line number in current file
-  commit: GitBlameCommitInfo;
-  isGroupStart: boolean;
-}
+export * from './gitBlameTypes.ts';
 
 const UNCOMMITTED_SHA_RE = /^0{40,64}$/;
 const HEADER_RE = /^([0-9a-f]{40,64})\s+(\d+)\s+(\d+)(?:\s+(\d+))?$/;
