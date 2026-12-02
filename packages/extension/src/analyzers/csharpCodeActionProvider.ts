@@ -1,8 +1,6 @@
 import * as vscode from 'vscode';
-import {
-  findEnclosingClassContext,
-  maskCSharpCommentsAndStrings,
-} from '../completion/unityEventGenerator.ts';
+import { findEnclosingClassContext } from '../completion/events/unityEventCatalog.ts';
+import { maskCSharpCommentsAndStrings } from '../core/csharpLexer.ts';
 import type { PureCodeActionResult } from './fixes/csharpFixTypes.ts';
 import {
   computeCacheCameraMainFix,

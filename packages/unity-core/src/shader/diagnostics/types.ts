@@ -12,6 +12,7 @@ export interface PureDiagnostic {
   readonly startCol: number;
   readonly endCol: number;
   readonly endLine?: number;
+  readonly code?: string;
   readonly message: string;
   readonly severity: PureDiagnosticSeverity;
 }

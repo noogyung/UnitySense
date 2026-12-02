@@ -1,10 +1,9 @@
 import * as vscode from 'vscode';
 import type { ProjectSettingsCache } from '../contracts/index.ts';
-import { maskCSharpCommentsAndStrings } from '../completion/unityEventGenerator.ts';
-import {
-  collectCSharpProjectDefines,
-  evaluateCSharpInactiveRanges,
-} from '../editor/csharpPreprocessorDecorator.ts';
+import { maskCSharpCommentsAndStrings } from '../core/csharpLexer.ts';
+import { evaluateCSharpInactiveRanges } from '../editor/preprocessor/csharpPreprocessorEvaluator.ts';
+import { collectCSharpProjectDefines } from '../editor/preprocessor/unityDefineResolver.ts';
+import { runCSharpDiagnosticPipeline } from './rules/csharpDiagnosticEngine.ts';
 import {
   type CSharpDiagnosticContext,
   type DiagnosticSeverityKind,
@@ -12,14 +11,7 @@ import {
   type PureDiagnostic,
   classifyTypeFromHoverText,
 } from './rules/csharpDiagnosticTypes.ts';
-import {
-  EDITOR_CLASS_RE,
-  collectUnityPerformanceDiagnostics,
-} from './rules/unityPerformanceRules.ts';
-import {
-  collectUnityBurstDiagnostics,
-  collectUnitySerializationAndSceneDiagnostics,
-} from './rules/unityBurstAndSerializationRules.ts';
+import { EDITOR_CLASS_RE } from './rules/unityPerformanceRules.ts';
 
 export type { HoverTypeKind };
 export { classifyTypeFromHoverText };
@@ -157,11 +149,7 @@ export async function collectUnityCSharpDiagnostics(
       hoverResolver(doc, new vscode.Position(line, col), typeName),
   };
 
-  const pureDiags: PureDiagnostic[] = [
-    ...collectUnityPerformanceDiagnostics(ctx),
-    ...collectUnitySerializationAndSceneDiagnostics(ctx),
-    ...(await collectUnityBurstDiagnostics(ctx)),
-  ];
+  const pureDiags = await runCSharpDiagnosticPipeline(ctx);
 
   return pureDiags.map(toVscodeDiagnostic);
 }
