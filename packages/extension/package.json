@@ -153,6 +153,10 @@
         "title": "[UnitySense] Blame 커밋 해시 복사"
       },
       {
+        "command": "unitySense.showBlamePopup",
+        "title": "[UnitySense] 현재 줄 Git Blame 팝업 보기"
+      },
+      {
         "command": "unitySense.autoIndentDocument",
         "title": "[UnitySense] 코드 줄맞춤 자동 정렬"
       }
@@ -181,6 +185,11 @@
           "command": "unitySense.toggleGitBlame",
           "when": "editorTextFocus",
           "group": "9_cutcopypaste@99"
+        },
+        {
+          "command": "unitySense.showBlamePopup",
+          "when": "editorTextFocus",
+          "group": "9_cutcopypaste@100"
         }
       ],
       "editor/lineNumber/context": [
@@ -247,8 +256,13 @@
         },
         "unitySense.gitBlame.showGutterColumn": {
           "type": "boolean",
+          "default": false,
+          "description": "[UnitySense] 모든 열린 Git 추적 파일의 각 줄 왼쪽에 날짜·작성자 고정 폭 열(Rider Annotate)을 상시 표시합니다. (VS Code 구조상 before 데코레이션은 Word Wrap 폭 계산에 포함되지 않아 자동 줄바꿈 시 우측이 밀릴 수 있으므로, 기본값 false로 두고 필요 시 우클릭·명령 또는 상태 표시줄 팝업에서 켜고 끌 수 있습니다.)"
+        },
+        "unitySense.gitBlame.showStatusBar": {
+          "type": "boolean",
           "default": true,
-          "description": "[UnitySense] 모든 열린 Git 추적 파일의 각 줄 왼쪽에 날짜·작성자 고정 폭 열과 커밋 최신도 배경 음영(Rider Annotate 스타일)을 상시 표시합니다."
+          "description": "[UnitySense] 에디터 자동 줄바꿈(Word Wrap)을 방해하지 않도록 하단 상태 표시줄에 현재 줄의 Git Blame 요약을 표시하고, 마우스 오버 툴팁과 클릭 팝업을 제공합니다."
         },
         "unitySense.gitBlame.groupConsecutiveCommits": {
           "type": "boolean",
@@ -313,7 +327,7 @@
         "unitySense.gitBlame.inlineCurrentLine": {
           "type": "boolean",
           "default": false,
-          "description": "[UnitySense] 좌측 열 표시 여부와 무관하게 현재 커서가 위치한 줄 끝에 작성자 - 날짜 - 커밋 요약을 인라인으로 상시 표시합니다."
+          "description": "[UnitySense] 현재 커서가 위치한 줄 끝에 작성자 - 날짜 - 커밋 요약을 인라인으로 상시 표시합니다. (자동 줄바꿈 사용 시 줄 끝 텍스트가 겹쳐 보일 수 있으므로 상태 표시줄 팝업 사용을 권장합니다.)"
         },
         "unitySense.gitBlame.inlineFormat": {
           "type": "string",

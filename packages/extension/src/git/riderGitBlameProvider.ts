@@ -194,11 +194,18 @@ export class RiderGitBlameProvider implements vscode.Disposable {
   private wrapContinuationDecorationType: vscode.TextEditorDecorationType;
   private wrapContinuationSpecKey = '';
   private readonly inlineDecorationType: vscode.TextEditorDecorationType;
+  private readonly statusBarItem: vscode.StatusBarItem | undefined;
+  private readonly statusBarGenerations = new WeakMap<vscode.TextEditor, number>();
   private disposed = false;
 
   constructor(runner: GitBlameRunner = defaultGitBlameRunner, context?: vscode.ExtensionContext) {
     this.runner = runner;
     this.state = context?.globalState;
+    if (typeof vscode.window.createStatusBarItem === 'function') {
+      const align = vscode.StatusBarAlignment?.Right ?? 2;
+      this.statusBarItem = vscode.window.createStatusBarItem(align, 90);
+      this.statusBarItem.command = 'unitySense.showBlamePopup';
+    }
     this.gutterDecorationType = vscode.window.createTextEditorDecorationType({
       before: {
         fontStyle: 'normal',
@@ -231,6 +238,7 @@ export class RiderGitBlameProvider implements vscode.Disposable {
       this.heatStripDecorationType,
       this.firstCharMarkerDecorationType,
       this.inlineDecorationType,
+      ...(this.statusBarItem ? [this.statusBarItem] : []),
       vscode.workspace.onDidSaveTextDocument((doc) => {
         const key = doc.uri.toString();
         this.clearChangeTimer(key);
@@ -274,6 +282,8 @@ export class RiderGitBlameProvider implements vscode.Disposable {
       vscode.window.onDidChangeActiveTextEditor((editor) => {
         if (editor) {
           void this.refreshEditor(editor).catch(() => {});
+        } else {
+          this.statusBarItem?.hide();
         }
       }),
       vscode.window.onDidChangeVisibleTextEditors((editors) => {
@@ -305,6 +315,8 @@ export class RiderGitBlameProvider implements vscode.Disposable {
       vscode.window.onDidChangeTextEditorSelection((event) => {
         if (this.isInlineCurrentLineEnabled()) {
           void this.renderInlineCurrentLine(event.textEditor).catch(() => {});
+        } else if (this.isStatusBarEnabled()) {
+          void this.updateStatusBarForEditor(event.textEditor).catch(() => {});
         }
       }),
       vscode.workspace.onDidChangeConfiguration((e) => {
@@ -407,7 +419,14 @@ export class RiderGitBlameProvider implements vscode.Disposable {
     if (!this.isFeatureEnabled()) return false;
     return vscode.workspace
       .getConfiguration('unitySense')
-      .get<boolean>('gitBlame.showGutterColumn', true);
+      .get<boolean>('gitBlame.showGutterColumn', false);
+  }
+
+  public isStatusBarEnabled(): boolean {
+    if (!this.isFeatureEnabled()) return false;
+    return vscode.workspace
+      .getConfiguration('unitySense')
+      .get<boolean>('gitBlame.showStatusBar', true);
   }
 
   public shouldGroupConsecutiveCommits(): boolean {
@@ -592,14 +611,21 @@ export class RiderGitBlameProvider implements vscode.Disposable {
       this.editorAnnotateOverrides.delete(key);
       this.clearGutterDecorations(editor);
       editor.setDecorations?.(this.inlineDecorationType, []);
+      if (this.isActiveEditor(editor)) {
+        this.statusBarItem?.hide();
+      }
       return;
     }
 
     const wantGutter = this.isAnnotated(editor.document.uri);
     const wantInline = this.isInlineCurrentLineEnabled();
-    if (!wantGutter && !wantInline) {
+    const wantStatusBar = this.isStatusBarEnabled() && this.isActiveEditor(editor);
+    if (!wantGutter && !wantInline && !wantStatusBar) {
       this.clearGutterDecorations(editor);
       editor.setDecorations?.(this.inlineDecorationType, []);
+      if (this.isActiveEditor(editor)) {
+        this.statusBarItem?.hide();
+      }
       return;
     }
 
@@ -628,6 +654,141 @@ export class RiderGitBlameProvider implements vscode.Disposable {
         editor.setDecorations?.(this.inlineDecorationType, []);
       }
     }
+
+    if (this.isActiveEditor(editor)) {
+      if (!blameMap || blameMap.size === 0 || !this.isStatusBarEnabled()) {
+        this.statusBarItem?.hide();
+      } else {
+        this.applyStatusBar(editor, blameMap);
+      }
+    }
+  }
+
+  private isActiveEditor(editor: vscode.TextEditor): boolean {
+    const active = vscode.window.activeTextEditor;
+    return active === editor || active?.document?.uri.toString() === editor.document.uri.toString();
+  }
+
+  private async updateStatusBarForEditor(editor: vscode.TextEditor): Promise<void> {
+    if (this.disposed || !this.statusBarItem) return;
+    if (!this.isStatusBarEnabled() || !this.isActiveEditor(editor)) {
+      if (this.isActiveEditor(editor)) {
+        this.statusBarItem.hide();
+      }
+      return;
+    }
+    const gen = (this.statusBarGenerations.get(editor) ?? 0) + 1;
+    this.statusBarGenerations.set(editor, gen);
+
+    const blameMap = await this.loadBlameMap(editor.document);
+    if (
+      this.disposed ||
+      this.statusBarGenerations.get(editor) !== gen ||
+      !this.isStatusBarEnabled() ||
+      !this.isActiveEditor(editor)
+    ) {
+      return;
+    }
+    if (!blameMap || blameMap.size === 0) {
+      this.statusBarItem.hide();
+      return;
+    }
+    this.applyStatusBar(editor, blameMap);
+  }
+
+  private applyStatusBar(
+    editor: vscode.TextEditor,
+    blameMap: Map<number, GitBlameLineInfo>,
+  ): void {
+    if (!this.statusBarItem || !this.isStatusBarEnabled()) {
+      this.statusBarItem?.hide();
+      return;
+    }
+    const activeLine = editor.selection?.active?.line ?? 0;
+    if (activeLine < 0 || activeLine >= editor.document.lineCount) {
+      this.statusBarItem.hide();
+      return;
+    }
+    const info = blameMap.get(activeLine + 1);
+    if (!info) {
+      this.statusBarItem.hide();
+      return;
+    }
+    const compact = formatBlameInlineText(info, {
+      dateFormat: this.getDateFormat(),
+      authorDisplay: this.getAuthorDisplay(),
+      inlineFormat: '${date} · ${author}',
+    });
+    if (!compact) {
+      this.statusBarItem.hide();
+      return;
+    }
+    this.statusBarItem.text = `$(git-commit) ${compact}`;
+    this.statusBarItem.tooltip = this.buildHoverMarkdown(info);
+    this.statusBarItem.show();
+  }
+
+  public async showBlamePopup(editor: vscode.TextEditor | undefined = vscode.window.activeTextEditor): Promise<void> {
+    if (!editor) {
+      void vscode.window.showInformationMessage('[UnitySense] 활성화된 편집기가 없습니다.');
+      return;
+    }
+    const blameMap = await this.loadBlameMap(editor.document);
+    const activeLine = editor.selection?.active?.line ?? 0;
+    const info = blameMap?.get(activeLine + 1);
+    if (!info) {
+      void vscode.window.showInformationMessage('[UnitySense] 현재 파일 또는 줄에 대한 Git Blame 정보가 없습니다.');
+      return;
+    }
+
+    const authorPart = info.commit.isUncommitted
+      ? 'Not Committed Yet'
+      : info.commit.author || 'Unknown';
+    const datePart = info.commit.isUncommitted
+      ? '미커밋 변경'
+      : formatFullBlameDateTime(info.commit.authorTime);
+    const summaryText = info.commit.summary || '(커밋 메시지 없음)';
+    const headerDesc = info.commit.isUncommitted
+      ? `Line ${info.lineNumber} · 아직 커밋되지 않은 변경`
+      : `Line ${info.lineNumber} · ${authorPart} · ${datePart} · ${info.commit.shortSha}`;
+
+    interface BlamePopupItem extends vscode.QuickPickItem {
+      action: 'noop' | 'copy' | 'toggleGutter';
+    }
+    const items: BlamePopupItem[] = [
+      {
+        label: `$(git-commit) ${summaryText}`,
+        description: headerDesc,
+        action: 'noop',
+      },
+      ...(!info.commit.isUncommitted && info.commit.sha
+        ? [
+            {
+              label: `$(copy) 커밋 해시 복사 (${info.commit.shortSha})`,
+              description: info.commit.sha,
+              action: 'copy' as const,
+            },
+          ]
+        : []),
+      {
+        label: this.isAnnotated(editor.document.uri)
+          ? '$(eye-closed) 좌측 Git Blame 열 숨기기 (Annotate 끄기)'
+          : '$(eye) 좌측 Git Blame 열 표시하기 (Annotate 켜기)',
+        description: '필요할 때만 좌측 Annotate 열을 토글합니다',
+        action: 'toggleGutter',
+      },
+    ];
+
+    const picked = await vscode.window.showQuickPick(items, {
+      title: `Git Blame — ${path.basename(editor.document.fileName)}:${info.lineNumber}`,
+      placeHolder: headerDesc,
+    });
+    if (!picked) return;
+    if (picked.action === 'copy') {
+      await vscode.commands.executeCommand('unitySense.copyBlameCommitHash', info.commit.sha);
+    } else if (picked.action === 'toggleGutter') {
+      await this.toggleForEditor(editor);
+    }
   }
 
   private async renderInlineCurrentLine(editor: vscode.TextEditor): Promise<void> {
@@ -649,6 +810,9 @@ export class RiderGitBlameProvider implements vscode.Disposable {
     }
 
     this.applyInlineCurrentLine(editor, blameMap);
+    if (this.isActiveEditor(editor) && this.isStatusBarEnabled()) {
+      this.applyStatusBar(editor, blameMap);
+    }
   }
 
   private applyInlineCurrentLine(
@@ -949,6 +1113,9 @@ export function registerGitBlameCommands(provider: RiderGitBlameProvider): vscod
         `[UnitySense] 커밋 해시를 복사했습니다: ${value.slice(0, 8)}`,
       );
       return true;
+    }),
+    vscode.commands.registerCommand('unitySense.showBlamePopup', async () => {
+      await provider.showBlamePopup();
     }),
   ];
 }

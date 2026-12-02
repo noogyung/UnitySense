@@ -12,6 +12,9 @@ All notable changes to the **UnitySense** extension will be documented in this f
   - `#pragma vertex/fragment/hull/domain/geometry` 엔트리 함수 누락을 `Error`로 상향하고, `CBUFFER_START(...)`/`CBUFFER_END` 짝 불일치 및 `Properties` 블록 문법 오류(중복 프로퍼티, 잘못된 타입, `Range(min, max)` 역전, 텍스처/Color/Vector 기본값 불일치)를 즉시 `Error`로 검출합니다.
   - ShaderLab 렌더 상태(`Cull`, `ZWrite`, `ZTest`, `Blend`, `BlendOp`, `ColorMask`, `AlphaToMask`, `Stencil` `Comp`/`Pass`/`Fail`/`ZFail`) 유효성 검사를 추가했습니다 (`[Prop]` 및 RT 인덱스 허용).
   - HLSL `struct { ... }` 뒤 `;` 누락, 대입문/구조체 변수 선언 끝 `;` 누락, 해석된 구조체 타입에 존재하지 않는 `.member` 접근 오타를 Unity 리임포트 전에 `Error`로 보고합니다.
+- **Git Blame 자동 줄바꿈(Word Wrap) 보존 및 상태 표시줄 팝업 UX 개선 (`RiderGitBlameProvider`)**:
+  - `unitySense.gitBlame.showGutterColumn` 기본값을 `false`로 변경하여, 자동 줄바꿈 시 코드가 좌측 열 너비만큼 밀려 오른쪽이 잘리는 문제를 방지하고 필요 시에만 Annotate 열을 켜도록 개선했습니다.
+  - 대신 `unitySense.gitBlame.showStatusBar`(기본값 `true`)를 추가해 하단 상태 표시줄에 현재 줄의 Git Blame 요약·툴팁을 상시 표시하고, 클릭 또는 `unitySense.showBlamePopup` 명령으로 컴팩트한 커밋 정보/복사/Annotate 토글 팝업을 열 수 있습니다.
 
 ### Changed
 - **Build, Typecheck & Test Infrastructure**:

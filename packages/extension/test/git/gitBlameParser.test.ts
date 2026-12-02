@@ -176,6 +176,7 @@ describe('RiderGitBlameProvider', () => {
       // Simulate user having wordWrap=on (and a leftover v1.1.4 wordWrap backup that must be restored)
       vscode.__mock.configStore.set('editor.wordWrap', 'off');
       vscode.__mock.configStore.set('[markdown].editor.wordWrap', 'off');
+      vscode.__mock.configStore.set('unitySense.gitBlame.showGutterColumn', true);
       vscode.__mock.configStore.set('unitySense.gitBlame.inlineCurrentLine', true);
 
       const uri = vscode.Uri.file(filePath);
@@ -329,6 +330,7 @@ describe('RiderGitBlameProvider', () => {
       },
     } as unknown as vscode.TextEditor;
     vscode.window.activeTextEditor = editor;
+    vscode.__mock.configStore.set('unitySense.gitBlame.showGutterColumn', true);
 
     const provider = new RiderGitBlameProvider();
     await provider.refreshEditor(editor);
@@ -472,6 +474,95 @@ describe('RiderGitBlameProvider', () => {
 
       provider.dispose();
     } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('defaults to non-intrusive Status Bar + Popup with zero editor decorations so word-wrap is preserved', async () => {
+    fs.mkdirSync(TEST_OUTPUT_ROOT, { recursive: true });
+    const tmpDir = fs.mkdtempSync(path.join(TEST_OUTPUT_ROOT, 'unitysense-statusbar-blame-'));
+    const filePath = path.join(tmpDir, 'WrapSafe.cs');
+    const content = ['line1', 'line2', 'line3', 'line4'].join('\n');
+    fs.writeFileSync(filePath, content, 'utf8');
+
+    const origCreateStatusBarItem = vscode.window.createStatusBarItem;
+    const origShowQuickPick = vscode.window.showQuickPick;
+    const createdItems: Array<{ text: string; tooltip: unknown; command?: string; visible: boolean }> = [];
+    let quickPickTitle = '';
+    let quickPickItemCount = 0;
+
+    try {
+      (vscode.window as unknown as { createStatusBarItem: typeof origCreateStatusBarItem }).createStatusBarItem =
+        ((alignment?: vscode.StatusBarAlignment, priority?: number) => {
+          const item = origCreateStatusBarItem(alignment, priority) as unknown as {
+            text: string;
+            tooltip: unknown;
+            command?: string;
+            visible: boolean;
+            show: () => void;
+            hide: () => void;
+            dispose: () => void;
+          };
+          createdItems.push(item);
+          return item as unknown as vscode.StatusBarItem;
+        }) as typeof origCreateStatusBarItem;
+
+      (vscode.window as unknown as { showQuickPick: typeof origShowQuickPick }).showQuickPick = (async (
+        items: readonly vscode.QuickPickItem[] | Thenable<readonly vscode.QuickPickItem[]>,
+        options?: vscode.QuickPickOptions,
+      ) => {
+        const resolved = await items;
+        quickPickTitle = options?.title ?? '';
+        quickPickItemCount = resolved.length;
+        return resolved[0];
+      }) as unknown as typeof origShowQuickPick;
+
+      const uri = vscode.Uri.file(filePath);
+      const doc = vscode.__mock.createTextDocument(uri, content, 'csharp');
+      const appliedDecorations = new Map<string, readonly unknown[]>();
+      const editor = {
+        document: doc,
+        selection: new vscode.Selection(new vscode.Position(0, 0), new vscode.Position(0, 0)),
+        setDecorations: (type: vscode.TextEditorDecorationType, ranges: readonly vscode.Range[] | readonly vscode.DecorationOptions[]) => {
+          appliedDecorations.set(type.key, ranges);
+        },
+      } as unknown as vscode.TextEditor;
+      vscode.window.activeTextEditor = editor;
+
+      const provider = new RiderGitBlameProvider(async () => SAMPLE_PORCELAIN);
+      const cmds = registerGitBlameCommands(provider);
+      await provider.refreshEditor(editor);
+
+      // Zero editor decorations applied by default (no gutter shift, no inline wrap breakage)
+      for (const arr of appliedDecorations.values()) {
+        assert.equal(arr.length, 0);
+      }
+      assert.equal(createdItems.length, 1);
+      assert.equal(createdItems[0].visible, true);
+      assert.equal(createdItems[0].command, 'unitySense.showBlamePopup');
+      assert.ok(createdItems[0].text.includes('홍길동'));
+
+      // Moving cursor updates Status Bar to line 3 (UnityBrain Agent)
+      editor.selection = new vscode.Selection(new vscode.Position(2, 0), new vscode.Position(2, 0));
+      vscode.__mock.emitters.onDidChangeTextEditorSelection.fire({
+        textEditor: editor,
+        selections: [editor.selection],
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      assert.ok(createdItems[0].text.includes('UnityBrain Agent'));
+
+      // Opening popup shows compact commit details & actions
+      await vscode.commands.executeCommand('unitySense.showBlamePopup');
+      assert.ok(quickPickTitle.includes('WrapSafe.cs:3'));
+      assert.ok(quickPickItemCount >= 3);
+
+      for (const d of cmds) d.dispose();
+      provider.dispose();
+    } finally {
+      (vscode.window as unknown as { createStatusBarItem: typeof origCreateStatusBarItem }).createStatusBarItem =
+        origCreateStatusBarItem;
+      (vscode.window as unknown as { showQuickPick: typeof origShowQuickPick }).showQuickPick =
+        origShowQuickPick;
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
