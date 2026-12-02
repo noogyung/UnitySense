@@ -148,5 +148,30 @@ describe('shader-lsp pre-reimport diagnostics', () => {
     }
     const afterClean = published[published.length - 1];
     expect(afterClean.diagnostics.filter((d) => d.code === 'UB-SHADER-001')).toHaveLength(0);
+
+    // Toggle diagnostics off and back on via unitySense/setDiagnosticsEnabled
+    const beforeDisable = published.length;
+    await clientConn.sendNotification('textDocument/didChange', {
+      textDocument: { uri: shaderUri, version: 3 },
+      contentChanges: [{ text: brokenShader }],
+    });
+    for (let w = 0; w < 50 && published.length === beforeDisable; w++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(published[published.length - 1].diagnostics.length).toBeGreaterThanOrEqual(3);
+
+    const beforeToggleOff = published.length;
+    await clientConn.sendNotification('unitySense/setDiagnosticsEnabled', { enabled: false });
+    for (let w = 0; w < 50 && published.length === beforeToggleOff; w++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(published[published.length - 1].diagnostics).toEqual([]);
+
+    const beforeToggleOn = published.length;
+    await clientConn.sendNotification('unitySense/setDiagnosticsEnabled', { enabled: true });
+    for (let w = 0; w < 50 && published.length === beforeToggleOn; w++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(published[published.length - 1].diagnostics.length).toBeGreaterThanOrEqual(3);
   });
 });

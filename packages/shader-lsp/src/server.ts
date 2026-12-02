@@ -252,6 +252,20 @@ export function createShaderLanguageServer(
     },
   );
 
+  connection.onNotification(
+    'unitySense/setDiagnosticsEnabled',
+    (params?: { enabled?: boolean }) => {
+      publishDiagnostics = Boolean(params?.enabled);
+      for (const doc of documents.all()) {
+        if (!publishDiagnostics) {
+          void connection.sendDiagnostics({ uri: doc.uri, diagnostics: [] });
+        } else {
+          validateDocument(doc);
+        }
+      }
+    },
+  );
+
   connection.onNotification('unitySense/updateContext', (params: { unityContext?: UnityProjectContext }) => {
     if (params?.unityContext) {
       ensureContext(params.unityContext);

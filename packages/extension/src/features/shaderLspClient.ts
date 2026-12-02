@@ -19,6 +19,7 @@ export interface ShaderLspClientHandle extends vscode.Disposable {
   sendKeywords: (keywords: string[], uri?: string) => void;
   updateContext: (ctx: UnityProjectContext) => void;
   invalidateFiles: (params: { paths?: string[]; all?: boolean; packages?: boolean }) => void;
+  notifyDiagnosticsEnabled: (enabled: boolean) => void;
 }
 
 export interface ShaderLspClientOptions {
@@ -58,6 +59,7 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
       sendKeywords: () => {},
       updateContext: () => {},
       invalidateFiles: () => {},
+      notifyDiagnosticsEnabled: () => {},
       dispose: () => {},
     };
   }
@@ -82,6 +84,7 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
         sendKeywords: () => {},
         updateContext: () => {},
         invalidateFiles: () => {},
+        notifyDiagnosticsEnabled: () => {},
         dispose: () => {},
       };
     }
@@ -102,7 +105,9 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
       ],
       initializationOptions: {
         unityContext: options.unityContext,
-        publishDiagnostics: true,
+        publishDiagnostics: vscode.workspace
+          .getConfiguration('unitySense')
+          .get<boolean>('shader.diagnostics.enabled', true),
       },
     };
 
@@ -186,6 +191,12 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
       if (disposed || !running || !client) return;
       void client.sendNotification('unitySense/invalidateShaderFiles', params).catch((err) => {
         log(`Failed to send file invalidation: ${String(err)}`);
+      });
+    },
+    notifyDiagnosticsEnabled: (enabled: boolean) => {
+      if (disposed || !running || !client) return;
+      void client.sendNotification('unitySense/setDiagnosticsEnabled', { enabled }).catch((err) => {
+        log(`Failed to send diagnostics toggle: ${String(err)}`);
       });
     },
     dispose: () => {

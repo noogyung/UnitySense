@@ -230,6 +230,10 @@ export function createShaderLspClientManager(
         shaderVariantCodeLensProvider.refresh();
       }
       if (e.affectsConfiguration('unitySense.shader.diagnostics.enabled')) {
+        const enabled = vscode.workspace
+          .getConfiguration('unitySense')
+          .get<boolean>('shader.diagnostics.enabled', true);
+        lspClient.notifyDiagnosticsEnabled(enabled);
         for (const openDoc of vscode.workspace.textDocuments) {
           updateShaderDiagnostics(openDoc);
         }
