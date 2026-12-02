@@ -54,6 +54,28 @@ export function registerCSharpFeature(options: {
   const csharpDiagTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const suggestTimers = new Set<ReturnType<typeof setTimeout>>();
   const latestDiagnosticVersion = new Map<string, number>();
+  const lastRoslynPerfKeyByUri = new Map<string, string>();
+
+  const getRoslynPerfLinesKey = (uri: vscode.Uri): string => {
+    const getDiags = (
+      vscode.languages as unknown as {
+        getDiagnostics?: (u: vscode.Uri) => readonly vscode.Diagnostic[];
+      }
+    ).getDiagnostics;
+    if (typeof getDiags !== 'function') return '';
+    const lines = new Set<number>();
+    for (const existing of getDiags(uri) ?? []) {
+      if (existing.source === 'UnitySense') continue;
+      const codeStr =
+        typeof existing.code === 'object' && existing.code !== null && 'value' in existing.code
+          ? String(existing.code.value)
+          : String(existing.code ?? '');
+      if (codeStr === 'UB1001' || codeStr === 'UB1002') {
+        lines.add(existing.range.start.line);
+      }
+    }
+    return [...lines].sort((a, b) => a - b).join(',');
+  };
 
   const updateCSharpDiagnostics = async (doc: vscode.TextDocument): Promise<void> => {
     if (doc.languageId !== 'csharp') return;
@@ -68,6 +90,7 @@ export function registerCSharpFeature(options: {
     const targetVersion = typeof doc.version === 'number' ? doc.version : 0;
     latestDiagnosticVersion.set(uriStr, targetVersion);
     try {
+      lastRoslynPerfKeyByUri.set(uriStr, getRoslynPerfLinesKey(doc.uri));
       const diags = await collectUnityCSharpDiagnostics(
         doc,
         settingsWatcher.getCache(),
@@ -134,7 +157,28 @@ export function registerCSharpFeature(options: {
       for (const t of suggestTimers) clearTimeout(t);
       suggestTimers.clear();
       latestDiagnosticVersion.clear();
+      lastRoslynPerfKeyByUri.clear();
     }),
+    ...(typeof (vscode.languages as unknown as { onDidChangeDiagnostics?: unknown }).onDidChangeDiagnostics === 'function'
+      ? [
+          (
+            vscode.languages as unknown as {
+              onDidChangeDiagnostics: (cb: (e: { uris: readonly vscode.Uri[] }) => void) => vscode.Disposable;
+            }
+          ).onDidChangeDiagnostics((e) => {
+            for (const uri of e.uris) {
+              const uriStr = uri.toString();
+              const openDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uriStr);
+              if (!openDoc || openDoc.languageId !== 'csharp') continue;
+              const nextKey = getRoslynPerfLinesKey(uri);
+              if (nextKey !== (lastRoslynPerfKeyByUri.get(uriStr) ?? '')) {
+                lastRoslynPerfKeyByUri.set(uriStr, nextKey);
+                scheduleCSharpDiagnostics(openDoc);
+              }
+            }
+          }),
+        ]
+      : []),
     vscode.workspace.onDidChangeConfiguration(async (e) => {
       if (e.affectsConfiguration('unitySense.analyzers.enabled')) {
         for (const openDoc of vscode.workspace.textDocuments) {

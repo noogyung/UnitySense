@@ -35,9 +35,6 @@ function isCSharpDocument(doc: vscode.TextDocument | undefined): boolean {
 export class CSharpInactiveBranchDecorator implements vscode.Disposable {
   private readonly projectRoot: string;
   private readonly decorationType: vscode.TextEditorDecorationType | null;
-  private readonly tokenDecorationTypes: Partial<
-    Record<CSharpInactiveTokenKind, vscode.TextEditorDecorationType>
-  > = {};
   private readonly disposables: vscode.Disposable[] = [];
   private debounceTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
@@ -51,22 +48,6 @@ export class CSharpInactiveBranchDecorator implements vscode.Disposable {
 
     if (this.decorationType) {
       this.disposables.push(this.decorationType);
-    }
-
-    this.rebuildTokenDecorationTypes(
-      (vscode.window as unknown as { activeColorTheme?: { kind?: number } }).activeColorTheme?.kind,
-    );
-
-    const winWithTheme = vscode.window as unknown as {
-      onDidChangeActiveColorTheme?: (cb: (theme: { kind?: number }) => void) => vscode.Disposable;
-    };
-    if (typeof winWithTheme.onDidChangeActiveColorTheme === 'function') {
-      this.disposables.push(
-        winWithTheme.onDidChangeActiveColorTheme((theme) => {
-          this.rebuildTokenDecorationTypes(theme?.kind);
-          this.refreshAllVisibleEditors();
-        }),
-      );
     }
 
     if (
@@ -144,25 +125,6 @@ export class CSharpInactiveBranchDecorator implements vscode.Disposable {
     this.refreshEditor(vscode.window.activeTextEditor);
   }
 
-  private rebuildTokenDecorationTypes(themeKind?: number): void {
-    for (const [kind, oldType] of Object.entries(this.tokenDecorationTypes) as Array<
-      [CSharpInactiveTokenKind, vscode.TextEditorDecorationType | undefined]
-    >) {
-      if (oldType) {
-        oldType.dispose();
-        delete this.tokenDecorationTypes[kind];
-      }
-    }
-    if (typeof vscode.window.createTextEditorDecorationType !== 'function') return;
-    const palette = getInactiveTokenColors(themeKind);
-    if (!palette) return;
-    for (const [kind, color] of Object.entries(palette) as Array<[CSharpInactiveTokenKind, string]>) {
-      const decType = vscode.window.createTextEditorDecorationType({ color });
-      this.tokenDecorationTypes[kind] = decType;
-      this.disposables.push(decType);
-    }
-  }
-
   private refreshAllVisibleEditors(): void {
     for (const ed of vscode.window.visibleTextEditors ?? []) {
       this.refreshEditor(ed);
@@ -176,9 +138,6 @@ export class CSharpInactiveBranchDecorator implements vscode.Disposable {
     }
     if (!isCSharpDocument(editor.document)) {
       editor.setDecorations(this.decorationType, []);
-      for (const decType of Object.values(this.tokenDecorationTypes)) {
-        if (decType) editor.setDecorations(decType, []);
-      }
       return;
     }
     const text = editor.document.getText();
@@ -190,22 +149,6 @@ export class CSharpInactiveBranchDecorator implements vscode.Disposable {
       return new vscode.Range(r.startLine, 0, endLine, endLineLen);
     });
     editor.setDecorations(this.decorationType, decorations);
-
-    const tokenTypeEntries = Object.entries(this.tokenDecorationTypes) as Array<
-      [CSharpInactiveTokenKind, vscode.TextEditorDecorationType | undefined]
-    >;
-    if (tokenTypeEntries.length === 0) {
-      return;
-    }
-
-    const tokenSpans = tokenizeInactiveCSharpLines(text.split(/\r?\n/), inactiveRanges);
-    for (const [kind, decType] of tokenTypeEntries) {
-      if (!decType) continue;
-      const ranges = (tokenSpans[kind] ?? []).map(
-        (sp) => new vscode.Range(sp.line, sp.start, sp.line, sp.end),
-      );
-      editor.setDecorations(decType, ranges);
-    }
   }
 
   public dispose(): void {

@@ -103,8 +103,8 @@ describe('csharpPreprocessorDecorator', () => {
       const decorator = new CSharpInactiveBranchDecorator(tmpRoot);
       decorator.refreshEditor(mockEditor);
 
-      // 1 opacity decoration + 9 per-token color decorations
-      assert.equal(appliedDecorations.length, 10);
+      // Alpha-only decoration (preserves original syntax colors with reduced opacity)
+      assert.equal(appliedDecorations.length, 1);
       assert.equal(appliedDecorations[0].length, 1);
       assert.equal(appliedDecorations[0][0].start.line, 3);
       assert.equal(appliedDecorations[0][0].end.line, 3);
