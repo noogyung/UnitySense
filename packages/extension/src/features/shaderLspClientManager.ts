@@ -86,6 +86,11 @@ export function createShaderLspClientManager(
     unityContext,
     outputChannel,
     disabled: options.disableLspClient,
+    onDidChangeRunning: () => {
+      for (const openDoc of vscode.workspace.textDocuments) {
+        updateShaderDiagnostics(openDoc);
+      }
+    },
   });
 
   const unityShaderLogProvider = new UnityShaderLogDiagnosticsProvider({
@@ -106,6 +111,15 @@ export function createShaderLspClientManager(
       .get<boolean>('shader.diagnostics.enabled', true);
     if (!diagsEnabled) {
       shaderDiagnosticCollection.delete(doc.uri);
+      return;
+    }
+    if (lspClient.isRunning() && lspClient.handlesDocument(doc)) {
+      const unityLogDiags = unityShaderLogProvider.getDiagnosticsForDocument(doc);
+      if (unityLogDiags.length > 0) {
+        shaderDiagnosticCollection.set(doc.uri, unityLogDiags);
+      } else {
+        shaderDiagnosticCollection.delete(doc.uri);
+      }
       return;
     }
     const unified = collectUnifiedShaderDiagnostics(doc, shaderGraph, unityShaderLogProvider);

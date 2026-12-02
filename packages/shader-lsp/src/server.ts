@@ -3,13 +3,11 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   createConnection,
-  DiagnosticSeverity,
   ProposedFeatures,
   SymbolKind,
   TextDocuments,
   TextDocumentSyncKind,
   type Connection,
-  type Diagnostic,
   type InitializeParams,
 } from 'vscode-languageserver/node.js';
 import { TextDocument } from 'vscode-languageserver-textdocument';
@@ -18,7 +16,8 @@ import { IncludeDependencyGraph } from '../../unity-core/src/shader/indexer/hlsl
 import { ShaderDefinitionProvider } from '../../unity-core/src/shader/providers/definitionProvider.ts';
 import { ShaderCompletionProvider } from '../../unity-core/src/shader/providers/completionProvider.ts';
 import { ShaderHoverProvider } from '../../unity-core/src/shader/providers/hoverProvider.ts';
-import { isShaderFilePath, normalizePathKey } from '../../unity-core/src/vfs/virtualPathResolver.ts';
+import { isShaderFilePath } from '../../unity-core/src/vfs/virtualPathResolver.ts';
+import { collectLspShaderDiagnostics } from './lspDiagnostics.ts';
 
 function walkShaderFiles(dir: string, out: string[] = []): string[] {
   if (!fs.existsSync(dir)) return out;
@@ -44,31 +43,6 @@ export interface ShaderLanguageServerHandle {
   getGraph: () => IncludeDependencyGraph | null;
   getHoverProvider: () => ShaderHoverProvider | null;
   dispose: () => void;
-}
-
-const BUILTIN_UNITY_CGINC_NAMES = new Set([
-  'unitycg.cginc',
-  'autolight.cginc',
-  'lighting.cginc',
-  'unitypbslighting.cginc',
-  'unitystandardcore.cginc',
-  'unitystandardinput.cginc',
-  'unitystandardbrdf.cginc',
-  'unityshadowlibrary.cginc',
-  'unitybuiltin3xtreeslibrary.cginc',
-  'terrainengine.cginc',
-  'unityui.cginc',
-  'unitysprites.cginc',
-  'hlslsupport.cginc',
-  'unityshadervariables.cginc',
-  'unityshaderutilities.cginc',
-  'unityinstancing.cginc',
-  'tessellation.cginc',
-]);
-
-function isBuiltinUnityCginc(includePath: string): boolean {
-  const base = path.posix.basename(includePath.replace(/\\/g, '/').toLowerCase());
-  return BUILTIN_UNITY_CGINC_NAMES.has(base);
 }
 
 export function createShaderLanguageServer(
@@ -115,25 +89,7 @@ export function createShaderLanguageServer(
     if (!graph) return;
     graph.setOpenDocumentContent(doc.uri, doc.getText());
     if (!publishDiagnostics) return;
-    const walk = graph.collectReachableFiles(doc.uri);
-    const docKey = normalizePathKey(doc.uri);
-    const hasCgIncludes = Boolean(context?.cgIncludesPath);
-    const diagnostics: Diagnostic[] = walk.unresolvedIncludes
-      .filter((u) => {
-        if (u.fromUri !== doc.uri && normalizePathKey(u.fromFile) !== docKey) return false;
-        if (!hasCgIncludes && isBuiltinUnityCginc(u.includePath)) return false;
-        return true;
-      })
-      .map((u) => ({
-        severity: DiagnosticSeverity.Error,
-        range: {
-          start: { line: u.line, character: u.startCol },
-          end: { line: u.line, character: u.endCol },
-        },
-        source: 'unitysense-shader-lsp',
-        code: 'UB-SHADER-001',
-        message: `[UnitySense] 해석할 수 없는 유니티 셰이더 include 경로입니다: "${u.includePath}"`,
-      }));
+    const diagnostics = collectLspShaderDiagnostics(doc.uri, doc.getText(), graph, context);
     void connection.sendDiagnostics({ uri: doc.uri, diagnostics });
   };
 

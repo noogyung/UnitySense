@@ -26,6 +26,7 @@ export interface ShaderLspClientOptions {
   unityContext: UnityProjectContext;
   outputChannel?: vscode.OutputChannel;
   disabled?: boolean;
+  onDidChangeRunning?: (running: boolean) => void;
 }
 
 function loadLanguageClientModule(): typeof import('vscode-languageclient/node.js') | null {
@@ -101,7 +102,7 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
       ],
       initializationOptions: {
         unityContext: options.unityContext,
-        publishDiagnostics: false,
+        publishDiagnostics: true,
       },
     };
 
@@ -119,6 +120,7 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
         if (e.newState === lc.State.Stopped) {
           log('Language server stopped; falling back to in-process providers.');
         }
+        options.onDidChangeRunning?.(running);
       });
     }
 
@@ -127,6 +129,7 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
       .then(() => {
         if (disposed || !client) return;
         running = true;
+        options.onDidChangeRunning?.(true);
         if (pendingContext) {
           const ctxToSend = pendingContext;
           pendingContext = null;
