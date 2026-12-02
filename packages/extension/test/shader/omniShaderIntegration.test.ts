@@ -26,7 +26,6 @@ import {
 } from '../../src/shader/shaderLiveTester.ts';
 import { findCustomEditorAtPosition } from '../../src/shader/shaderCustomEditorResolver.ts';
 import { findFallbackOrUsePassAtPosition } from '../../src/shader/shaderFallbackResolver.ts';
-import { ShaderExplorerProvider } from '../../src/shader/shaderExplorerView.ts';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, '../../../..');
@@ -321,7 +320,7 @@ describe('Omni Shader Integrated Capabilities', () => {
     ).toBe(true);
   });
 
-  it('formats ShaderLab/HLSL idempotently and populates ShaderExplorer & LiveTest', () => {
+  it('formats ShaderLab/HLSL idempotently and runs LiveTest', () => {
     const ctx = createTempProject();
     const shaderPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'Good.shader');
     const raw = 'Shader "Custom/Good"\n{\nProperties\n{\n_Color ("Color", Color) = (1,1,1,1)\n}\nSubShader\n{\nPass\n{\nHLSLPROGRAM\n#pragma multi_compile _ _FOG_ON\nfloat4 vert() : SV_POSITION { return 0; }\nENDHLSL\n}\n}\n}\n';
@@ -1048,42 +1047,6 @@ describe('Omni Shader Integrated Capabilities', () => {
     expect(findCustomEditorAtPosition(shaderText, 12, 18)?.name).toBe('RealEditor');
   });
 
-  it('lazily expands ShaderExplorerProvider file nodes only when getChildren(fileNode) is called', () => {
-    const ctx = createTempProject();
-    const shaderPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'LazyExplorer.shader');
-    fs.writeFileSync(
-      shaderPath,
-      [
-        'Shader "Custom/LazyExplorer"',
-        '{',
-        '    Properties { _Color ("Color", Color) = (1,1,1,1) }',
-        '    SubShader { Pass { HLSLPROGRAM',
-        '    #pragma vertex vert',
-        '    #pragma fragment frag',
-        '    float4 vert(float4 p : POSITION) : SV_POSITION { return p; }',
-        '    float4 frag() : SV_Target { return 1; }',
-        '    ENDHLSL } }',
-        '}',
-      ].join('\n'),
-      'utf8',
-    );
-    const graph = new IncludeDependencyGraph(ctx);
-    const explorer = new ShaderExplorerProvider(() => ctx.projectRoot, graph);
-
-    const rootNodes = explorer.getChildren();
-    expect(rootNodes.length).toBe(1);
-    expect(rootNodes[0].kind).toBe('file');
-    expect(rootNodes[0].children).toBeUndefined();
-    expect(explorer.getTreeItem(rootNodes[0]).collapsibleState).toBe(
-      vscode.TreeItemCollapsibleState.Collapsed,
-    );
-
-    const fileChildren = explorer.getChildren(rootNodes[0]);
-    expect(fileChildren.length).toBeGreaterThan(0);
-    expect(fileChildren.some((c) => c.kind === 'section')).toBe(true);
-    explorer.dispose();
-  });
-
   it('enforces Pass isolation for same-file helpers and preserves unbalanced #else brace/paren diagnostics', () => {
     const ctx = createTempProject();
     const shaderPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'PassIsolationAndElse.shader');
@@ -1138,5 +1101,97 @@ describe('Omni Shader Integrated Capabilities', () => {
     expect(
       diags.some((d) => d.message.includes('닫히지 않은') || d.message.includes('중괄호')),
     ).toBe(true);
+  });
+
+  it('catches pre-reimport ShaderLab Properties, RenderState, CBUFFER, semicolon, and struct member errors as Error', () => {
+    const ctx = createTempProject();
+    const shaderPath = path.join(ctx.projectRoot, 'Assets', 'Shaders', 'PreReimportErrors.shader');
+    const code = [
+      'Shader "Custom/PreReimportErrors"',
+      '{',
+      '    Properties {',
+      '        _Color ("Color", Color) = 1.0',
+      '        _Color ("Dup", Color) = (1,1,1,1)',
+      '        _BadType ("Bad", Flot) = 1.0',
+      '        _BadRange ("Range", Range(10, 1)) = 5',
+      '        _BadTex ("Tex", 2D) = 1.0',
+      '        _ValidProp ("Valid", Float) = 1.0',
+      '    }',
+      '    SubShader {',
+      '        Pass {',
+      '            Cull [_ValidProp]',
+      '            Cull InvalidCull',
+      '            ZWrite Nope',
+      '            ZTest BadTest',
+      '            Blend 0 SrcAlpha OneMinusSrcAlpha',
+      '            Blend InvalidSrc One',
+      '            BlendOp BadOp',
+      '            ColorMask XYZ',
+      '            AlphaToMask Maybe',
+      '            Stencil {',
+      '                Comp Always',
+      '                Pass InvalidStencilOp',
+      '            }',
+      '            HLSLPROGRAM',
+      '            #pragma vertex vert',
+      '            #pragma fragment frag',
+      '            CBUFFER_START(UnityPerMaterial)',
+      '                float4 _Color;',
+      '            CBUFFER_END',
+      '            struct Varyings {',
+      '                float4 positionCS : SV_POSITION;',
+      '                float2 uv : TEXCOORD0;',
+      '            }',
+      '            Varyings vert() {',
+      '                Varyings o = (Varyings)0',
+      '                o.positionCS = float4(0,0,0,1);',
+      '                return o;',
+      '            }',
+      '            half4 frag(Varyings input) : SV_Target {',
+      '                float2 u = input.posOS.xy;',
+      '                u = input.uv.rg',
+      '                return half4(u, 0, 1);',
+      '            }',
+      '            ENDHLSL',
+      '        }',
+      '        Pass {',
+      '            HLSLPROGRAM',
+      '            #pragma vertex vert2',
+      '            #pragma fragment frag2',
+      '            CBUFFER_START(UnclosedCBuffer)',
+      '                float4 _Extra;',
+      '            float4 vert2(float4 p : POSITION) : SV_POSITION { return p; }',
+      '            float4 frag2() : SV_Target { return _Extra; }',
+      '            ENDHLSL',
+      '        }',
+      '    }',
+      '}',
+    ].join('\n');
+    const graph = new IncludeDependencyGraph(ctx);
+    const diags = collectComputeAndShaderLabDiagnostics(makeDoc(shaderPath, code), graph);
+    const errors = diags.filter((d) => d.severity === vscode.DiagnosticSeverity.Error);
+
+    expect(errors.some((d) => d.message.includes('Color') && d.message.includes('괄호'))).toBe(true);
+    expect(errors.some((d) => d.message.includes('중복된 ShaderLab 프로퍼티') && d.message.includes('_Color'))).toBe(true);
+    expect(errors.some((d) => d.message.includes('잘못된 ShaderLab 프로퍼티 타입') && d.message.includes('Flot'))).toBe(true);
+    expect(errors.some((d) => d.message.includes('Range(10, 1)'))).toBe(true);
+    expect(errors.some((d) => d.message.includes('_BadTex') && d.message.includes('문자열'))).toBe(true);
+
+    expect(errors.some((d) => d.message.includes('Cull') && d.message.includes('InvalidCull'))).toBe(true);
+    expect(errors.some((d) => d.message.includes('[_ValidProp]'))).toBe(false);
+    expect(errors.some((d) => d.message.includes('ZWrite') && d.message.includes('Nope'))).toBe(true);
+    expect(errors.some((d) => d.message.includes('ZTest') && d.message.includes('BadTest'))).toBe(true);
+    expect(errors.some((d) => d.message.includes('Blend') && d.message.includes('InvalidSrc'))).toBe(true);
+    expect(errors.some((d) => d.message.includes('SrcAlpha OneMinusSrcAlpha'))).toBe(false);
+    expect(errors.some((d) => d.message.includes('BlendOp') && d.message.includes('BadOp'))).toBe(true);
+    expect(errors.some((d) => d.message.includes('ColorMask') && d.message.includes('XYZ'))).toBe(true);
+    expect(errors.some((d) => d.message.includes('AlphaToMask') && d.message.includes('Maybe'))).toBe(true);
+    expect(errors.some((d) => d.message.includes('Stencil Pass') && d.message.includes('InvalidStencilOp'))).toBe(true);
+
+    expect(errors.some((d) => d.message.includes('CBUFFER_START'))).toBe(true);
+    expect(errors.some((d) => d.message.includes('struct/cbuffer'))).toBe(true);
+    expect(errors.filter((d) => d.message.includes("세미콜론(';')이 누락")).length).toBeGreaterThanOrEqual(2);
+    expect(errors.some((d) => d.message.includes("구조체 'Varyings'") && d.message.includes("'posOS'"))).toBe(true);
+    expect(errors.some((d) => d.message.includes("'uv'"))).toBe(false);
   });
 });

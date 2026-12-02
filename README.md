@@ -2,14 +2,13 @@
 
 **JetBrains Rider 수준의 Unity 개발 지능형 지원 VS Code 확장**
 
-UnitySense는 VS Code에서 Unity(Unity 2022 / Unity 6 포함) 프로젝트를 개발할 때 필요한 **ShaderLab/HLSL/Compute/Raytrace LSP & Shader Explorer**, **Roslyn 성능·정합성 분석기 & Quick-Fix**, **Unity YAML 에셋 인덱서 & CodeLens**, **`.meta` 생명주기 자동 동기화**, **`.asmdef` / UI Toolkit(`.uxml`, `.uss`) / Unity Editor 연동**을 제공합니다.
+UnitySense는 VS Code에서 Unity(Unity 2022 / Unity 6 포함) 프로젝트를 개발할 때 필요한 **ShaderLab/HLSL/Compute/Raytrace LSP & 실시간 진단**, **Roslyn 성능·정합성 분석기 & Quick-Fix**, **Unity YAML 에셋 인덱서 & CodeLens**, **`.meta` 생명주기 자동 동기화**, **`.asmdef` / UI Toolkit(`.uxml`, `.uss`) / Unity Editor 연동**을 제공합니다.
 
 ## 주요 기능
 
-- **ShaderLab / HLSL / Compute Shader LSP & Shader Explorer**
+- **ShaderLab / HLSL / Compute Shader LSP & 실시간 진단**
   - `.shader`, `.urtshader`, `.hlsl`, `.hlsli`, `.cginc`, `.cg`, `.compute`, `.hlslinc`, `.raytrace`, `.fx`, `.fxh` 가상 경로 해석(`Packages/...`, `Assets/...`, `CGIncludes`, SemVer PackageCache 폴백) 및 다단계 `#include` 정의 이동(F12), Hover, 자동완성
   - `#pragma multi_compile` / `shader_feature` / Unity 6 `#pragma dynamic_branch` 배리언트 수 계산 CodeLens, 키워드 컨텍스트 상태 표시줄 전환, `#if` 비활성 분기 Dimming
-  - **UnitySense Shaders** 탐색기 뷰(`unitySense.shaderExplorer`)로 프로젝트 셰이더의 Properties, Passes, Variant(128개 초과 경고) 및 Keywords 트리 탐색
   - **Shader Live Profiler (`unitySense.testCurrentShader`)**: TMU/ALU 추정 부하 등급 분석 및 Diagnostic 출력
   - Semantic Tokens, DocumentSymbol, SignatureHelp, Rename, Formatting / Range / On-Type 포매팅 지원
 - **C# Unity 도메인 자동완성 & F12 정의 이동**

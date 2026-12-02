@@ -25,7 +25,6 @@ import { registerShaderFeature, SHADER_EXT_GLOB, walkShaderFiles } from './featu
 import { registerGitBlameCommands, RiderGitBlameProvider } from './git/riderGitBlameProvider.ts';
 import type { MetaFileSyncManager } from './meta/metaFileSyncManager.ts';
 import { invalidateCustomEditorCache } from './shader/shaderCustomEditorResolver.ts';
-import type { ShaderExplorerProvider } from './shader/shaderExplorerView.ts';
 import { invalidateShaderNameCache } from './shader/shaderFallbackResolver.ts';
 import type {
   ShaderKeywordContextStatusBar,
@@ -58,7 +57,6 @@ export interface UnitySenseExtensionApi {
   eventCompletionProvider: UnityEventCompletionProvider;
   metaSyncManager: MetaFileSyncManager;
   shaderKeywordStatusBar: ShaderKeywordContextStatusBar;
-  shaderExplorerProvider: ShaderExplorerProvider;
   riderHighlightingManager: RiderHighlightingManager;
   gitBlameProvider: RiderGitBlameProvider;
   autoIndentManager: CodeAutoIndentManager;
@@ -338,7 +336,6 @@ export async function activate(
           invalidateShaderNameCache(unityContext.projectRoot);
           shaderFeature.invalidateCaches();
           shaderFeature.lspClient.invalidateFiles({ all: true, packages: true });
-          shaderFeature.shaderExplorerProvider.refresh();
           ecosystemFeature.invalidateEcosystemCaches();
           for (const openDoc of vscode.workspace.textDocuments) {
             shaderFeature.updateShaderDiagnostics(openDoc);
@@ -371,7 +368,6 @@ export async function activate(
         shaderFeature.lspClient.invalidateFiles({ paths: changedPaths });
         invalidateShaderNameCache(unityContext.projectRoot);
         shaderFeature.invalidateCaches();
-        shaderFeature.shaderExplorerProvider.refresh();
         for (const openDoc of vscode.workspace.textDocuments) {
           shaderFeature.updateShaderDiagnostics(openDoc);
         }
@@ -436,7 +432,6 @@ export async function activate(
     eventCompletionProvider: csharpFeature.eventCompletionProvider,
     metaSyncManager: assetFeature.metaSyncManager,
     shaderKeywordStatusBar: shaderFeature.shaderKeywordStatusBar,
-    shaderExplorerProvider: shaderFeature.shaderExplorerProvider,
     riderHighlightingManager: ecosystemFeature.riderHighlightingManager,
     gitBlameProvider: ecosystemFeature.gitBlameProvider,
     autoIndentManager: ecosystemFeature.autoIndentManager,

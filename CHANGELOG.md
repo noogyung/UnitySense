@@ -4,6 +4,15 @@ All notable changes to the **UnitySense** extension will be documented in this f
 
 ## [Unreleased]
 
+### Removed
+- **UnitySense Shaders 탐색기 뷰 제거**: 탐색기 사이드바의 `UnitySense Shaders`(`unitySense.shaderExplorer`) 뷰 및 `unitySense.refreshShaderExplorer` 명령을 제거했습니다.
+
+### Added
+- **Unity 리임포트 전 셰이더 오류 실시간 사전 진단 강화 (`collectComputeAndShaderLabDiagnostics`)**:
+  - `#pragma vertex/fragment/hull/domain/geometry` 엔트리 함수 누락을 `Error`로 상향하고, `CBUFFER_START(...)`/`CBUFFER_END` 짝 불일치 및 `Properties` 블록 문법 오류(중복 프로퍼티, 잘못된 타입, `Range(min, max)` 역전, 텍스처/Color/Vector 기본값 불일치)를 즉시 `Error`로 검출합니다.
+  - ShaderLab 렌더 상태(`Cull`, `ZWrite`, `ZTest`, `Blend`, `BlendOp`, `ColorMask`, `AlphaToMask`, `Stencil` `Comp`/`Pass`/`Fail`/`ZFail`) 유효성 검사를 추가했습니다 (`[Prop]` 및 RT 인덱스 허용).
+  - HLSL `struct { ... }` 뒤 `;` 누락, 대입문/구조체 변수 선언 끝 `;` 누락, 해석된 구조체 타입에 존재하지 않는 `.member` 접근 오타를 Unity 리임포트 전에 `Error`로 보고합니다.
+
 ### Changed
 - **Build, Typecheck & Test Infrastructure**:
   - Added real `typescript`, `esbuild`, `vscode-jsonrpc`, `vscode-languageserver`, `vscode-languageclient`, `fast-xml-parser`, `@types/node`, and `@types/vscode` devDependencies with architectural justification in `docs/plans/10-architecture-hardening.md`.

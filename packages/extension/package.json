@@ -141,10 +141,6 @@
         "title": "[UnitySense] 셰이더 심볼/CustomEditor/Fallback 정의로 이동"
       },
       {
-        "command": "unitySense.refreshShaderExplorer",
-        "title": "[UnitySense] 셰이더 탐색기 새로고침"
-      },
-      {
         "command": "unitySense.toggleRiderHighlighting",
         "title": "[UnitySense] Rider 스타일 C# 하이라이팅 켜기/끄기"
       },
@@ -173,8 +169,7 @@
         { "command": "unitySense.generateDebugConfig", "when": "unitySense.isUnityProject" },
         { "command": "unitySense.openUnityEditorLog", "when": "unitySense.isUnityProject" },
         { "command": "unitySense.csharpGoToDefinition", "when": "unitySense.isUnityProject" },
-        { "command": "unitySense.shaderGoToDefinition", "when": "unitySense.isUnityProject" },
-        { "command": "unitySense.refreshShaderExplorer", "when": "unitySense.isUnityProject" }
+        { "command": "unitySense.shaderGoToDefinition", "when": "unitySense.isUnityProject" }
       ],
       "editor/context": [
         {
@@ -192,15 +187,6 @@
         {
           "command": "unitySense.toggleGitBlame",
           "group": "1_unitySense@1"
-        }
-      ]
-    },
-    "views": {
-      "explorer": [
-        {
-          "id": "unitySense.shaderExplorer",
-          "name": "UnitySense Shaders",
-          "when": "unitySense.isUnityProject"
         }
       ]
     },

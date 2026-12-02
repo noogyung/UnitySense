@@ -1341,6 +1341,68 @@ const VALID_ZTEST_VALUES = new Set([
   'never',
   'off',
 ]);
+const VALID_BLEND_FACTORS = new Set([
+  'one',
+  'zero',
+  'srccolor',
+  'srcalpha',
+  'dstcolor',
+  'dstalpha',
+  'oneminussrccolor',
+  'oneminussrcalpha',
+  'oneminusdstcolor',
+  'oneminusdstalpha',
+]);
+const VALID_BLEND_OPS = new Set([
+  'add',
+  'sub',
+  'revsub',
+  'min',
+  'max',
+  'logicalclear',
+  'logicalset',
+  'logicalcopy',
+  'logicalcopyinverted',
+  'logicalnoop',
+  'logicalinvert',
+  'logicaland',
+  'logicalnand',
+  'logicalor',
+  'logicalnor',
+  'logicalxor',
+  'logicalequiv',
+  'logicalandreverse',
+  'logicalandinverted',
+  'logicalorreverse',
+  'logicalorinverted',
+]);
+const VALID_STENCIL_OPS = new Set([
+  'keep',
+  'zero',
+  'replace',
+  'incrsat',
+  'decrsat',
+  'invert',
+  'incrwrap',
+  'decrwrap',
+]);
+const VALID_SHADERLAB_PROP_TYPES = new Set([
+  'float',
+  'int',
+  'integer',
+  'color',
+  'vector',
+  '2d',
+  '2darray',
+  '3d',
+  'cube',
+  'cubearray',
+  'any',
+]);
+const SHADERLAB_PROP_REF_RE = /^\[[A-Za-z_][A-Za-z0-9_]*\]$/;
+function isValidShaderLabPropRef(token: string): boolean {
+  return SHADERLAB_PROP_REF_RE.test(token.trim());
+}
 
 export const BUILTIN_UNITY_CGINC_NAMES = new Set([
   'unitycg.cginc',
@@ -1503,7 +1565,7 @@ export function collectComputeAndShaderLabDiagnostics(
         new vscode.Diagnostic(
           new vscode.Range(ep.line, ep.column, ep.line, ep.column + ep.name.length),
           msg,
-          ep.stage === 'kernel' ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning,
+          vscode.DiagnosticSeverity.Error,
         ),
       );
     }
@@ -1901,8 +1963,202 @@ export function collectComputeAndShaderLabDiagnostics(
     }
   }
 
-  // 2. Validate [numthreads(x, y, z)] <= 1024 and ShaderLab render state values
+  // 2. Validate Properties block syntax, [numthreads(x, y, z)] <= 1024, and ShaderLab render state values
+  if (virtualDoc.isShaderLab) {
+    const cleanPropsSource = blankShaderCommentsPreservingLayout(text);
+    const propBlockHeader = /\bProperties\s*\{/.exec(cleanPropsSource);
+    if (propBlockHeader) {
+      const propBlockStart = propBlockHeader.index + propBlockHeader[0].length;
+      let propDepth = 1;
+      let propBlockEnd = cleanPropsSource.length;
+      let inPropQuote = false;
+      for (let idx = propBlockStart; idx < cleanPropsSource.length; idx++) {
+        const ch = cleanPropsSource[idx];
+        if (inPropQuote) {
+          if (ch === '\\') {
+            idx++;
+          } else if (ch === '"') {
+            inPropQuote = false;
+          }
+          continue;
+        }
+        if (ch === '"') {
+          inPropQuote = true;
+          continue;
+        }
+        if (ch === '{') propDepth++;
+        else if (ch === '}') {
+          propDepth--;
+          if (propDepth === 0) {
+            propBlockEnd = idx;
+            break;
+          }
+        }
+      }
 
+      const propLineStarts = [0];
+      for (let idx = 0; idx < cleanPropsSource.length; idx++) {
+        if (cleanPropsSource.charCodeAt(idx) === 10) propLineStarts.push(idx + 1);
+      }
+      const offsetToLineCol = (offset: number): { line: number; col: number } => {
+        let lo = 0;
+        let hi = propLineStarts.length;
+        while (lo < hi) {
+          const mid = Math.floor((lo + hi) / 2);
+          if (propLineStarts[mid] > offset) hi = mid;
+          else lo = mid + 1;
+        }
+        const line = Math.max(0, lo - 1);
+        return { line, col: offset - propLineStarts[line] };
+      };
+
+      const propBody = cleanPropsSource.slice(propBlockStart, propBlockEnd);
+      const propDeclRe = /^[ \t]*(?:\[[^\]]*\][ \t]*)*([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(/gm;
+      const seenPropNames = new Set<string>();
+      let pm: RegExpExecArray | null;
+      while ((pm = propDeclRe.exec(propBody)) !== null) {
+        const propName = pm[1];
+        const openParenRel = pm.index + pm[0].length - 1;
+        const nameRel = propBody.lastIndexOf(propName, openParenRel);
+        const namePos = offsetToLineCol(propBlockStart + nameRel);
+
+        if (seenPropNames.has(propName)) {
+          diags.push(
+            new vscode.Diagnostic(
+              new vscode.Range(namePos.line, namePos.col, namePos.line, namePos.col + propName.length),
+              `[UnitySense] 중복된 ShaderLab 프로퍼티 '${propName}'입니다.`,
+              vscode.DiagnosticSeverity.Error,
+            ),
+          );
+        } else {
+          seenPropNames.add(propName);
+        }
+
+        let pDepth = 1;
+        let pInStr = false;
+        let closeParenRel = -1;
+        for (let k = openParenRel + 1; k < propBody.length; k++) {
+          const ch = propBody[k];
+          if (pInStr) {
+            if (ch === '\\') {
+              k++;
+              continue;
+            }
+            if (ch === '"') pInStr = false;
+            continue;
+          }
+          if (ch === '"') {
+            pInStr = true;
+            continue;
+          }
+          if (ch === '(') pDepth++;
+          else if (ch === ')') {
+            pDepth--;
+            if (pDepth === 0) {
+              closeParenRel = k;
+              break;
+            }
+          }
+        }
+        if (closeParenRel < 0) continue;
+
+        const inner = propBody.slice(openParenRel + 1, closeParenRel);
+        let inInnerStr = false;
+        let innerParenDepth = 0;
+        let commaIdx = -1;
+        for (let k = 0; k < inner.length; k++) {
+          const ch = inner[k];
+          if (inInnerStr) {
+            if (ch === '\\') {
+              k++;
+              continue;
+            }
+            if (ch === '"') inInnerStr = false;
+            continue;
+          }
+          if (ch === '"') {
+            inInnerStr = true;
+            continue;
+          }
+          if (ch === '(') innerParenDepth++;
+          else if (ch === ')') innerParenDepth--;
+          else if (ch === ',' && innerParenDepth === 0) {
+            commaIdx = k;
+            break;
+          }
+        }
+        if (commaIdx < 0) continue;
+
+        const rawType = inner.slice(commaIdx + 1).trim();
+        const typeOffset = propBlockStart + openParenRel + 1 + commaIdx + 1 + inner.slice(commaIdx + 1).indexOf(rawType);
+        const typePos = offsetToLineCol(Math.max(0, typeOffset));
+        const lowerType = rawType.toLowerCase();
+        const rangeMatch = /^range\s*\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)$/i.exec(rawType);
+        let normalizedPropType = '';
+        if (rangeMatch) {
+          const minVal = Number(rangeMatch[1]);
+          const maxVal = Number(rangeMatch[2]);
+          normalizedPropType = 'range';
+          if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || minVal > maxVal) {
+            diags.push(
+              new vscode.Diagnostic(
+                new vscode.Range(typePos.line, typePos.col, typePos.line, typePos.col + rawType.length),
+                `[UnitySense] 잘못된 ShaderLab Range 범위 '${rawType}'입니다 (min <= max 숫자여야 합니다).`,
+                vscode.DiagnosticSeverity.Error,
+              ),
+            );
+          }
+        } else if (VALID_SHADERLAB_PROP_TYPES.has(lowerType)) {
+          normalizedPropType = lowerType;
+        } else {
+          diags.push(
+            new vscode.Diagnostic(
+              new vscode.Range(typePos.line, typePos.col, typePos.line, typePos.col + Math.max(1, rawType.length)),
+              `[UnitySense] 잘못된 ShaderLab 프로퍼티 타입 '${rawType}'입니다.`,
+              vscode.DiagnosticSeverity.Error,
+            ),
+          );
+        }
+
+        const afterClose = propBody.slice(closeParenRel + 1);
+        const eqMatch = /^[ \t]*=[ \t]*([^\r\n]+)/.exec(afterClose);
+        if (eqMatch && normalizedPropType) {
+          const defVal = eqMatch[1].trim();
+          const defOffset = propBlockStart + closeParenRel + 1 + eqMatch[0].indexOf(defVal);
+          const defPos = offsetToLineCol(defOffset);
+          if (
+            (normalizedPropType === '2d' ||
+              normalizedPropType === '2darray' ||
+              normalizedPropType === '3d' ||
+              normalizedPropType === 'cube' ||
+              normalizedPropType === 'cubearray') &&
+            !defVal.startsWith('"')
+          ) {
+            diags.push(
+              new vscode.Diagnostic(
+                new vscode.Range(defPos.line, defPos.col, defPos.line, defPos.col + defVal.length),
+                `[UnitySense] 텍스처 프로퍼티 '${propName}'의 기본값은 "white" {} 같은 문자열 형식이어야 합니다.`,
+                vscode.DiagnosticSeverity.Error,
+              ),
+            );
+          } else if (
+            (normalizedPropType === 'color' || normalizedPropType === 'vector') &&
+            !defVal.startsWith('(')
+          ) {
+            diags.push(
+              new vscode.Diagnostic(
+                new vscode.Range(defPos.line, defPos.col, defPos.line, defPos.col + defVal.length),
+                `[UnitySense] ${rawType} 프로퍼티 '${propName}'의 기본값은 (x, y, z, w) 괄호 형식이어야 합니다.`,
+                vscode.DiagnosticSeverity.Error,
+              ),
+            );
+          }
+        }
+      }
+    }
+  }
+
+  let stencilBlockDepth = 0;
   for (let i = 0; i < lines.length; i++) {
     const strippedLine = strippedLines[i] ?? '';
     const inHlsl = hlslRanges.some((r) => i >= r.start && i <= r.end);
@@ -1933,38 +2189,187 @@ export function collectComputeAndShaderLabDiagnostics(
       continue;
     }
 
-    const cullM = /(?<![\w\[])Cull\s+([A-Za-z0-9_]+)/.exec(strippedLine);
-    if (cullM && !VALID_CULL_VALUES.has(cullM[1].toLowerCase())) {
+    const entersStencil = /\bStencil\s*\{/.test(strippedLine);
+    if (entersStencil) {
+      stencilBlockDepth = 1;
+    } else if (stencilBlockDepth > 0) {
+      for (const ch of strippedLine) {
+        if (ch === '{') stencilBlockDepth++;
+        else if (ch === '}') {
+          stencilBlockDepth--;
+          if (stencilBlockDepth <= 0) {
+            stencilBlockDepth = 0;
+            break;
+          }
+        }
+      }
+    }
+
+    const cullM = /(?<![\w\[.])Cull\s+(\[[A-Za-z_][A-Za-z0-9_]*\]|[A-Za-z0-9_]+)/.exec(strippedLine);
+    if (cullM && !isValidShaderLabPropRef(cullM[1]) && !VALID_CULL_VALUES.has(cullM[1].toLowerCase())) {
       const col = cullM.index + cullM[0].indexOf(cullM[1]);
       diags.push(
         new vscode.Diagnostic(
           new vscode.Range(i, col, i, col + cullM[1].length),
           `[UnitySense] 잘못된 ShaderLab Cull 값 '${cullM[1]}'입니다 (Back, Front, Off만 허용).`,
-          vscode.DiagnosticSeverity.Warning,
+          vscode.DiagnosticSeverity.Error,
         ),
       );
     }
-    const zwM = /(?<![\w\[])ZWrite\s+([A-Za-z0-9_]+)/.exec(strippedLine);
-    if (zwM && !VALID_ZWRITE_VALUES.has(zwM[1].toLowerCase())) {
+    const zwM = /(?<![\w\[.])ZWrite\s+(\[[A-Za-z_][A-Za-z0-9_]*\]|[A-Za-z0-9_]+)/.exec(strippedLine);
+    if (zwM && !isValidShaderLabPropRef(zwM[1]) && !VALID_ZWRITE_VALUES.has(zwM[1].toLowerCase())) {
       const col = zwM.index + zwM[0].indexOf(zwM[1]);
       diags.push(
         new vscode.Diagnostic(
           new vscode.Range(i, col, i, col + zwM[1].length),
           `[UnitySense] 잘못된 ShaderLab ZWrite 값 '${zwM[1]}'입니다 (On, Off만 허용).`,
-          vscode.DiagnosticSeverity.Warning,
+          vscode.DiagnosticSeverity.Error,
         ),
       );
     }
-    const ztM = /(?<![\w\[])ZTest\s+([A-Za-z0-9_]+)/.exec(strippedLine);
-    if (ztM && !VALID_ZTEST_VALUES.has(ztM[1].toLowerCase())) {
+    const ztM = /(?<![\w\[.])ZTest\s+(\[[A-Za-z_][A-Za-z0-9_]*\]|[A-Za-z0-9_]+)/.exec(strippedLine);
+    if (ztM && !isValidShaderLabPropRef(ztM[1]) && !VALID_ZTEST_VALUES.has(ztM[1].toLowerCase())) {
       const col = ztM.index + ztM[0].indexOf(ztM[1]);
       diags.push(
         new vscode.Diagnostic(
           new vscode.Range(i, col, i, col + ztM[1].length),
           `[UnitySense] 잘못된 ShaderLab ZTest 값 '${ztM[1]}'입니다.`,
-          vscode.DiagnosticSeverity.Warning,
+          vscode.DiagnosticSeverity.Error,
         ),
       );
+    }
+    const atmM = /(?<![\w\[.])AlphaToMask\s+(\[[A-Za-z_][A-Za-z0-9_]*\]|[A-Za-z0-9_]+)/.exec(strippedLine);
+    if (atmM && !isValidShaderLabPropRef(atmM[1]) && !VALID_ZWRITE_VALUES.has(atmM[1].toLowerCase())) {
+      const col = atmM.index + atmM[0].indexOf(atmM[1]);
+      diags.push(
+        new vscode.Diagnostic(
+          new vscode.Range(i, col, i, col + atmM[1].length),
+          `[UnitySense] 잘못된 ShaderLab AlphaToMask 값 '${atmM[1]}'입니다 (On, Off만 허용).`,
+          vscode.DiagnosticSeverity.Error,
+        ),
+      );
+    }
+    const cmM = /(?<![\w\[.])ColorMask\s+([A-Za-z0-9_\[\]]+(?:\s+[0-7])?)/.exec(strippedLine);
+    if (cmM) {
+      const cmToks = cmM[1].trim().split(/\s+/);
+      const maskTok = cmToks[0];
+      const validMask =
+        isValidShaderLabPropRef(maskTok) ||
+        maskTok === '0' ||
+        /^[RGBA]+$/i.test(maskTok);
+      if (!validMask) {
+        const col = cmM.index + cmM[0].indexOf(maskTok);
+        diags.push(
+          new vscode.Diagnostic(
+            new vscode.Range(i, col, i, col + maskTok.length),
+            `[UnitySense] 잘못된 ShaderLab ColorMask 값 '${maskTok}'입니다 (0 또는 R/G/B/A 조합만 허용).`,
+            vscode.DiagnosticSeverity.Error,
+          ),
+        );
+      }
+    }
+    const blendM = /(?<![\w\[.])Blend\s+([^\r\n{};]+)/.exec(strippedLine);
+    if (blendM) {
+      const rawArgs = blendM[1].trim();
+      const argsCol = blendM.index + blendM[0].indexOf(rawArgs);
+      if (rawArgs.toLowerCase() !== 'off' && !isValidShaderLabPropRef(rawArgs)) {
+        const withoutRt = rawArgs.replace(/^[0-7]\s+/, '');
+        const commaParts = withoutRt.split(',').map((p) => p.trim());
+        const isFactorValid = (tok: string) =>
+          isValidShaderLabPropRef(tok) || VALID_BLEND_FACTORS.has(tok.toLowerCase());
+        let blendOk = commaParts.length >= 1 && commaParts.length <= 2;
+        if (blendOk) {
+          for (const part of commaParts) {
+            const toks = part.split(/\s+/).filter(Boolean);
+            if (toks.length !== 2 || !isFactorValid(toks[0]) || !isFactorValid(toks[1])) {
+              blendOk = false;
+              break;
+            }
+          }
+        }
+        if (!blendOk) {
+          diags.push(
+            new vscode.Diagnostic(
+              new vscode.Range(i, argsCol, i, argsCol + rawArgs.length),
+              `[UnitySense] 잘못된 ShaderLab Blend 인자 '${rawArgs}'입니다.`,
+              vscode.DiagnosticSeverity.Error,
+            ),
+          );
+        }
+      }
+    }
+    const blendOpM = /(?<![\w\[.])BlendOp\s+([^\r\n{};]+)/.exec(strippedLine);
+    if (blendOpM) {
+      const rawArgs = blendOpM[1].trim();
+      const argsCol = blendOpM.index + blendOpM[0].indexOf(rawArgs);
+      const withoutRt = rawArgs.replace(/^[0-7]\s+/, '');
+      const commaParts = withoutRt.split(',').map((p) => p.trim());
+      const isOpValid = (tok: string) =>
+        isValidShaderLabPropRef(tok) || VALID_BLEND_OPS.has(tok.toLowerCase());
+      const blendOpOk =
+        commaParts.length >= 1 &&
+        commaParts.length <= 2 &&
+        commaParts.every((p) => p.length > 0 && !/\s/.test(p) && isOpValid(p));
+      if (!blendOpOk) {
+        diags.push(
+          new vscode.Diagnostic(
+            new vscode.Range(i, argsCol, i, argsCol + rawArgs.length),
+            `[UnitySense] 잘못된 ShaderLab BlendOp 값 '${rawArgs}'입니다.`,
+            vscode.DiagnosticSeverity.Error,
+          ),
+        );
+      }
+    }
+    const stencilCompM = /(?<![\w\[.])Comp(?:Front|Back)?\s+(\[[A-Za-z_][A-Za-z0-9_]*\]|[A-Za-z0-9_]+)/.exec(
+      strippedLine,
+    );
+    if (
+      stencilCompM &&
+      !isValidShaderLabPropRef(stencilCompM[1]) &&
+      !VALID_ZTEST_VALUES.has(stencilCompM[1].toLowerCase())
+    ) {
+      const col = stencilCompM.index + stencilCompM[0].indexOf(stencilCompM[1]);
+      diags.push(
+        new vscode.Diagnostic(
+          new vscode.Range(i, col, i, col + stencilCompM[1].length),
+          `[UnitySense] 잘못된 ShaderLab Stencil Comp 값 '${stencilCompM[1]}'입니다.`,
+          vscode.DiagnosticSeverity.Error,
+        ),
+      );
+    }
+    const stencilOpRe =
+      /(?<![\w\[.])(?:PassFront|PassBack|FailFront|FailBack|ZFailFront|ZFailBack|Fail|ZFail)\s+(\[[A-Za-z_][A-Za-z0-9_]*\]|[A-Za-z0-9_]+)/g;
+    let som: RegExpExecArray | null;
+    while ((som = stencilOpRe.exec(strippedLine)) !== null) {
+      if (!isValidShaderLabPropRef(som[1]) && !VALID_STENCIL_OPS.has(som[1].toLowerCase())) {
+        const col = som.index + som[0].indexOf(som[1]);
+        diags.push(
+          new vscode.Diagnostic(
+            new vscode.Range(i, col, i, col + som[1].length),
+            `[UnitySense] 잘못된 ShaderLab Stencil 연산 값 '${som[1]}'입니다.`,
+            vscode.DiagnosticSeverity.Error,
+          ),
+        );
+      }
+    }
+    if (stencilBlockDepth > 0) {
+      const stencilPassM = /(?<![\w\[.])Pass\s+(\[[A-Za-z_][A-Za-z0-9_]*\]|[A-Za-z0-9_]+)/.exec(
+        strippedLine,
+      );
+      if (
+        stencilPassM &&
+        !isValidShaderLabPropRef(stencilPassM[1]) &&
+        !VALID_STENCIL_OPS.has(stencilPassM[1].toLowerCase())
+      ) {
+        const col = stencilPassM.index + stencilPassM[0].indexOf(stencilPassM[1]);
+        diags.push(
+          new vscode.Diagnostic(
+            new vscode.Range(i, col, i, col + stencilPassM[1].length),
+            `[UnitySense] 잘못된 ShaderLab Stencil Pass 값 '${stencilPassM[1]}'입니다.`,
+            vscode.DiagnosticSeverity.Error,
+          ),
+        );
+      }
     }
   }
 
@@ -1984,12 +2389,30 @@ export function collectComputeAndShaderLabDiagnostics(
     ? virtualDoc.blocks.map((b) => ({ start: b.startLine, end: b.endLine }))
     : [{ start: 0, end: Math.max(0, hlslStrippedLines.length - 1) }];
 
+  const structFieldsMap = new Map<string, Set<string>>();
+  for (const rf of reachableWalk.files) {
+    for (const sym of rf.symbols) {
+      if (sym.kind !== 'field' || !sym.containerName) continue;
+      let fields = structFieldsMap.get(sym.containerName);
+      if (!fields) {
+        fields = new Set<string>();
+        structFieldsMap.set(sym.containerName, fields);
+      }
+      fields.add(sym.name);
+    }
+  }
+
   const emptyRhsOrDanglingOpRe = /(?:(?<![=!<>+\-*/%&|^])=|(?:[+\-*/%&|^]=)|(?<!\+)\+|(?<!-)-|[*/%]|&&|\|\|)\s*;/g;
   const varInitStmtRe =
     /^\s*(?:const\s+|static\s+)?(?:float|half|fixed|real|int|uint|bool|double|min16float)[1-4]?(?:x[1-4])?\s+[A-Za-z_][A-Za-z0-9_]*\s*=/;
+  const userTypeVarInitRe =
+    /^\s*(?:const\s+|static\s+)?[A-Za-z_][A-Za-z0-9_]*(?:<[A-Za-z0-9_,\s]+>)?\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]]*\])?\s*=/;
+  const assignStmtRe =
+    /^\s*[A-Za-z_][A-Za-z0-9_.\[\]]*\s*(?:[+\-*/%&|^]?=)(?!=)/;
   const returnStmtRe = /^\s*return\b/;
   const lineIncompleteEndRe = /[;,{}[(\+\-*/%?:=&|^<>.\\]$/;
-  const nextLineContinuationRe = /^[+\-*/%?:=&|^<>.,)\];]/;
+  const nextLineContinuationRe = /^[+\-*/%?:=&|^<>.,)\];{]/;
+  const memberAccessRe = /([A-Za-z0-9_\)\]])\.([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()/g;
 
   for (const blk of syntaxBlockRanges) {
     type ParenEntry = { ch: '(' | '['; line: number; col: number; isForHeader: boolean };
@@ -1998,6 +2421,10 @@ export function collectComputeAndShaderLabDiagnostics(
       entryStack: ParenEntry[];
       branchEndStacks: ParenEntry[][];
     }> = [];
+    const cbufferStack: Array<{ line: number; col: number }> = [];
+    let hlslBraceDepth = 0;
+    let pendingStructDecl = false;
+    let activeStructBodyDepth = -1;
     let inPreprocCont = false;
     for (let ln = blk.start; ln <= blk.end && ln < hlslStrippedLines.length; ln++) {
       const hlslLine = hlslStrippedLines[ln] ?? '';
@@ -2028,6 +2455,29 @@ export function collectComputeAndShaderLabDiagnostics(
         continue;
       }
 
+      const cbStartM = /\bCBUFFER_START\b/.exec(hlslLine);
+      if (cbStartM) {
+        cbufferStack.push({ line: ln, col: cbStartM.index });
+      }
+      const cbEndM = /\bCBUFFER_END\b/.exec(hlslLine);
+      if (cbEndM) {
+        if (cbufferStack.length === 0) {
+          diags.push(
+            new vscode.Diagnostic(
+              new vscode.Range(ln, cbEndM.index, ln, cbEndM.index + cbEndM[0].length),
+              `[UnitySense] 대응하는 CBUFFER_START 없이 CBUFFER_END가 사용되었습니다.`,
+              vscode.DiagnosticSeverity.Error,
+            ),
+          );
+        } else {
+          cbufferStack.pop();
+        }
+      }
+
+      if (hlslBraceDepth === 0 && /^\s*(?:struct|cbuffer|tbuffer)\b/.test(hlslLine)) {
+        pendingStructDecl = true;
+      }
+
       emptyRhsOrDanglingOpRe.lastIndex = 0;
       let em: RegExpExecArray | null;
       while ((em = emptyRhsOrDanglingOpRe.exec(hlslLine)) !== null) {
@@ -2042,7 +2492,43 @@ export function collectComputeAndShaderLabDiagnostics(
 
       for (let col = 0; col < hlslLine.length; col++) {
         const ch = hlslLine[col];
-        if (ch === '(' || ch === '[') {
+        if (ch === '{') {
+          if (pendingStructDecl && hlslBraceDepth === 0) {
+            activeStructBodyDepth = 1;
+            pendingStructDecl = false;
+          }
+          hlslBraceDepth++;
+        } else if (ch === '}') {
+          if (hlslBraceDepth > 0) {
+            if (activeStructBodyDepth === hlslBraceDepth) {
+              activeStructBodyDepth = -1;
+              const afterCloseBrace = hlslLine.slice(col + 1).trim();
+              let nextToken = afterCloseBrace;
+              if (!nextToken) {
+                for (let look = ln + 1; look <= blk.end && look < hlslStrippedLines.length; look++) {
+                  const candidate = (hlslStrippedLines[look] ?? '').trim();
+                  if (!candidate || candidate.startsWith('#')) continue;
+                  nextToken = candidate;
+                  break;
+                }
+              }
+              if (
+                !nextToken ||
+                (!nextToken.startsWith(';') &&
+                  !/^[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]]*\])?\s*(?:=|;|,)/.test(nextToken))
+              ) {
+                diags.push(
+                  new vscode.Diagnostic(
+                    new vscode.Range(ln, col, ln, col + 1),
+                    `[UnitySense] 구문 오류: struct/cbuffer 정의 끝('}')에 세미콜론(';')이 누락되었습니다.`,
+                    vscode.DiagnosticSeverity.Error,
+                  ),
+                );
+              }
+            }
+            hlslBraceDepth--;
+          }
+        } else if (ch === '(' || ch === '[') {
           const isForHeader = ch === '(' && /\bfor\s*$/.test(hlslLine.slice(0, col));
           parenStack.push({ ch, line: ln, col, isForHeader });
         } else if (ch === ')' || ch === ']') {
@@ -2060,6 +2546,7 @@ export function collectComputeAndShaderLabDiagnostics(
             parenStack.pop();
           }
         } else if (ch === ';') {
+          pendingStructDecl = false;
           const top = parenStack[parenStack.length - 1];
           if (top && !top.isForHeader) {
             diags.push(
@@ -2080,7 +2567,10 @@ export function collectComputeAndShaderLabDiagnostics(
       if (
         parenStack.length === 0 &&
         trimmedEnd.length > 0 &&
-        (varInitStmtRe.test(trimmedEnd) || returnStmtRe.test(trimmedEnd)) &&
+        (varInitStmtRe.test(trimmedEnd) ||
+          userTypeVarInitRe.test(trimmedEnd) ||
+          assignStmtRe.test(trimmedEnd) ||
+          returnStmtRe.test(trimmedEnd)) &&
         !lineIncompleteEndRe.test(trimmedEnd)
       ) {
         let nextNonEmpty = '';
@@ -2101,6 +2591,42 @@ export function collectComputeAndShaderLabDiagnostics(
           );
         }
       }
+
+      if (hasAllIncludesResolved && structFieldsMap.size > 0) {
+        memberAccessRe.lastIndex = 0;
+        let mam: RegExpExecArray | null;
+        while ((mam = memberAccessRe.exec(hlslLine)) !== null) {
+          const memberName = mam[2];
+          if (SWIZZLE_RE.test(memberName)) continue;
+          const dotIdx = mam.index + mam[1].length;
+          const receiverExpr = extractMemberChainExpression(hlslLine.slice(0, dotIdx));
+          if (!receiverExpr) continue;
+          const resolved = shaderGraph.resolveExpressionChain(filePath, receiverExpr, ln);
+          if (!resolved.type) continue;
+          const baseType = resolved.type.replace(/\[.*$/, '').trim();
+          const fields = structFieldsMap.get(baseType);
+          if (fields && fields.size > 0 && !fields.has(memberName)) {
+            const memberCol = dotIdx + 1;
+            diags.push(
+              new vscode.Diagnostic(
+                new vscode.Range(ln, memberCol, ln, memberCol + memberName.length),
+                `[UnitySense] 구조체 '${baseType}'에 멤버 '${memberName}'이(가) 정의되어 있지 않습니다.`,
+                vscode.DiagnosticSeverity.Error,
+              ),
+            );
+          }
+        }
+      }
+    }
+
+    for (const unclosedCb of cbufferStack) {
+      diags.push(
+        new vscode.Diagnostic(
+          new vscode.Range(unclosedCb.line, unclosedCb.col, unclosedCb.line, unclosedCb.col + 'CBUFFER_START'.length),
+          `[UnitySense] CBUFFER_START 블록이 CBUFFER_END로 닫히지 않았습니다.`,
+          vscode.DiagnosticSeverity.Error,
+        ),
+      );
     }
 
     for (const unclosed of parenStack) {

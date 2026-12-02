@@ -32,7 +32,6 @@ import {
   ShaderSemanticTokensProvider,
   ShaderSignatureHelpProvider,
 } from '../shader/shaderEditorProviders.ts';
-import { ShaderExplorerProvider } from '../shader/shaderExplorerView.ts';
 import {
   findFallbackOrUsePassAtPosition,
   invalidateShaderNameCache,
@@ -68,7 +67,6 @@ export interface ShaderFeatureHandle {
   shaderHoverProvider: ShaderHoverProvider;
   shaderVariantCodeLensProvider: ShaderVariantCodeLensProvider;
   shaderKeywordStatusBar: ShaderKeywordContextStatusBar;
-  shaderExplorerProvider: ShaderExplorerProvider;
   lspClient: ShaderLspClientHandle;
   getShaderIndex: () => ShaderSymbolIndex;
   getProjectShaderKeywords: () => string[];
@@ -198,12 +196,6 @@ export function registerShaderFeature(options: {
     resolveIncludeText,
   });
 
-  const shaderExplorerProvider = new ShaderExplorerProvider(
-    () => getActiveContext().projectRoot,
-    shaderGraph,
-    { resolveIncludeText },
-  );
-
   const shaderDiagTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const scheduleShaderDiagnostics = (doc: vscode.TextDocument) => {
     if (!isShaderDocument(doc)) return;
@@ -229,7 +221,6 @@ export function registerShaderFeature(options: {
     unityShaderLogProvider,
     shaderVariantCodeLensProvider,
     shaderKeywordStatusBar,
-    shaderExplorerProvider,
     new vscode.Disposable(() => {
       for (const t of shaderDiagTimers.values()) clearTimeout(t);
       shaderDiagTimers.clear();
@@ -273,7 +264,6 @@ export function registerShaderFeature(options: {
       if (isShaderDocument(doc)) {
         cachedShaderIndex = null;
         cachedShaderKeywords = null;
-        shaderExplorerProvider.refresh();
         unityShaderLogProvider.markDocumentSaved(doc);
         updateShaderDiagnostics(doc);
       } else if (doc.fileName.toLowerCase().endsWith('.cs')) {
@@ -622,15 +612,7 @@ export function registerShaderFeature(options: {
         unityShaderLogProvider,
       ),
     ),
-    vscode.commands.registerCommand('unitySense.refreshShaderExplorer', () => {
-      shaderExplorerProvider.refresh();
-    }),
   );
-  if (typeof vscode.window.registerTreeDataProvider === 'function') {
-    disposables.push(
-      vscode.window.registerTreeDataProvider('unitySense.shaderExplorer', shaderExplorerProvider),
-    );
-  }
   if (typeof vscode.languages.registerDocumentFormattingEditProvider === 'function') {
     disposables.push(
       vscode.languages.registerDocumentFormattingEditProvider(SHADER_SELECTOR, shaderFormattingProvider),
@@ -654,7 +636,6 @@ export function registerShaderFeature(options: {
     shaderHoverProvider,
     shaderVariantCodeLensProvider,
     shaderKeywordStatusBar,
-    shaderExplorerProvider,
     lspClient,
     getShaderIndex,
     getProjectShaderKeywords,
@@ -670,7 +651,6 @@ export function registerShaderFeature(options: {
       lspClient.updateContext(nextCtx);
       cachedShaderIndex = null;
       cachedShaderKeywords = null;
-      shaderExplorerProvider.refresh();
       for (const openDoc of vscode.workspace.textDocuments) {
         updateShaderDiagnostics(openDoc);
       }
