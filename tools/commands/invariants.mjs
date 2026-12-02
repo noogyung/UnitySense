@@ -31,6 +31,40 @@ export function cmdVerifyInvariants() {
     }
   }
 
+  // 1a. Pure Kernel ([PureKernel]): packages/unity-core/src/** must NEVER import 'vscode' or 'vscode-languageserver'
+  const unityCoreRoot = path.join(ROOT, 'packages', 'unity-core', 'src');
+  if (fs.existsSync(unityCoreRoot)) {
+    const forbiddenKernelImportRe =
+      /(?:from\s+['"](?:vscode|vscode-languageserver(?:\/[^'"]*)?)['"]|require\s*\(\s*['"](?:vscode|vscode-languageserver(?:\/[^'"]*)?)['"]\s*\))/;
+    for (const file of walkFiles(unityCoreRoot, (f) => f.endsWith('.ts') || f.endsWith('.mts'))) {
+      const src = fs.readFileSync(file, 'utf8');
+      if (forbiddenKernelImportRe.test(src)) {
+        errors.push(
+          `[PureKernel] ${path.relative(ROOT, file)} must NOT import 'vscode' or 'vscode-languageserver'.`,
+        );
+      }
+    }
+  }
+
+  // 1b. Package Boundary ([PackageBoundary]): extension/src <-> shader-lsp/src direct imports forbidden
+  const extSrcRoot = path.join(ROOT, 'packages', 'extension', 'src');
+  for (const file of walkFiles(extSrcRoot, (f) => f.endsWith('.ts') || f.endsWith('.mts'))) {
+    const src = fs.readFileSync(file, 'utf8');
+    if (/(?:from|import)\s*\(?['"][^'"]*shader-lsp[^'"]*['"]/.test(src)) {
+      errors.push(
+        `[PackageBoundary] ${path.relative(ROOT, file)} must NOT import from 'shader-lsp' (use unity-core).`,
+      );
+    }
+  }
+  for (const file of walkFiles(lspSrcRoot, (f) => f.endsWith('.ts') || f.endsWith('.mts'))) {
+    const src = fs.readFileSync(file, 'utf8');
+    if (/(?:from|import)\s*\(?['"][^'"]*extension\/src[^'"]*['"]/.test(src)) {
+      errors.push(
+        `[PackageBoundary] ${path.relative(ROOT, file)} must NOT import from 'extension/src' (use unity-core).`,
+      );
+    }
+  }
+
   // 2. LSP Single Ownership: server.ts must NOT advertise documentSymbolProvider: true
   const serverPath = path.join(ROOT, 'packages', 'shader-lsp', 'src', 'server.ts');
   if (fs.existsSync(serverPath)) {

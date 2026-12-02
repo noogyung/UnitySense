@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { normalizePathKey } from '../../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+import { normalizePathKey } from '../../../../unity-core/src/vfs/virtualPathResolver.ts';
 import type { CustomEditorDirective } from './customEditorCache.ts';
 
 const IGNORED_BASE_CLASSES = new Set([

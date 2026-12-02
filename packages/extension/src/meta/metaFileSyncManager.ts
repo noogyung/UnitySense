@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { normalizePathKey } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+import { normalizePathKey } from '../../../unity-core/src/vfs/virtualPathResolver.ts';
 import { isUnityEditorRunning } from '../editor/unityEditorIntegration.ts';
 import {
   buildMetaContent,

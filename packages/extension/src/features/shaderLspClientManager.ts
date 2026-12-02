@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { IncludeDependencyGraph } from '../../../shader-lsp/src/indexer/hlslIncludeGraph.ts';
-import { ShaderCompletionProvider } from '../../../shader-lsp/src/providers/completionProvider.ts';
-import { ShaderDefinitionProvider } from '../../../shader-lsp/src/providers/definitionProvider.ts';
-import { ShaderHoverProvider } from '../../../shader-lsp/src/providers/hoverProvider.ts';
-import { SHADER_FILE_EXTENSIONS } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+import { IncludeDependencyGraph } from '../../../unity-core/src/shader/indexer/hlslIncludeGraph.ts';
+import { ShaderCompletionProvider } from '../../../unity-core/src/shader/providers/completionProvider.ts';
+import { ShaderDefinitionProvider } from '../../../unity-core/src/shader/providers/definitionProvider.ts';
+import { ShaderHoverProvider } from '../../../unity-core/src/shader/providers/hoverProvider.ts';
+import { SHADER_FILE_EXTENSIONS } from '../../../unity-core/src/vfs/virtualPathResolver.ts';
 import type { ShaderSymbolIndex, UnityProjectContext } from '../contracts/index.ts';
 import { sharedWorkspaceFileIndex } from '../core/workspaceFileIndex.ts';
 import {

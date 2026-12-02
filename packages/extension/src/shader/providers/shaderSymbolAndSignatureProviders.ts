@@ -1,8 +1,8 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as vscode from 'vscode';
-import type { IncludeDependencyGraph } from '../../../../shader-lsp/src/indexer/hlslIncludeGraph.ts';
-import { findBlockIndexAtLine } from '../../../../shader-lsp/src/indexer/hlslSymbolTable.ts';
+import type { IncludeDependencyGraph } from '../../../../unity-core/src/shader/indexer/hlslIncludeGraph.ts';
+import { findBlockIndexAtLine } from '../../../../unity-core/src/shader/indexer/hlslSymbolTable.ts';
 import {
   BUILTIN_HLSL_SIGNATURES,
   stripCommentsAndStringsByLine,

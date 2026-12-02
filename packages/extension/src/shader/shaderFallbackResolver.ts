@@ -3,7 +3,7 @@ import path from 'node:path';
 import {
   normalizePathKey,
   type UnityVirtualPathResolver,
-} from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+} from '../../../unity-core/src/vfs/virtualPathResolver.ts';
 import type { CustomEditorDefinitionLocation } from './shaderCustomEditorResolver.ts';
 
 export interface ShaderDirectiveTarget {

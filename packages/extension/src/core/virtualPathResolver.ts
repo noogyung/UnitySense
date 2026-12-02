@@ -1,4 +1,4 @@
 export {
   UnityVirtualPathResolver,
   type VirtualDirectoryEntry,
-} from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+} from '../../../unity-core/src/vfs/virtualPathResolver.ts';

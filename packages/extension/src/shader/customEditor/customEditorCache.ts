@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import {
   normalizePathKey,
   type UnityVirtualPathResolver,
-} from '../../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+} from '../../../../unity-core/src/vfs/virtualPathResolver.ts';
 
 export interface CustomEditorResolution {
   editorName: string;

@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
-import type { IncludeDependencyGraph } from '../../../../shader-lsp/src/indexer/hlslIncludeGraph.ts';
-import { extractVirtualHlslDocument } from '../../../../shader-lsp/src/parser/shaderLabVirtualDoc.ts';
+import type { IncludeDependencyGraph } from '../../../../unity-core/src/shader/indexer/hlslIncludeGraph.ts';
+import { extractVirtualHlslDocument } from '../../../../unity-core/src/shader/parser/shaderLabVirtualDoc.ts';
 import {
   SHADER_KEYWORDS_SKIP,
   stripCommentsAndStringsByLine,

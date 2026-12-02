@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
-import type { IncludeDependencyGraph } from '../../../../shader-lsp/src/indexer/hlslIncludeGraph.ts';
-import { extractVirtualHlslDocument } from '../../../../shader-lsp/src/parser/shaderLabVirtualDoc.ts';
-import { normalizePathKey } from '../../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+import type { IncludeDependencyGraph } from '../../../../unity-core/src/shader/indexer/hlslIncludeGraph.ts';
+import { extractVirtualHlslDocument } from '../../../../unity-core/src/shader/parser/shaderLabVirtualDoc.ts';
+import { normalizePathKey } from '../../../../unity-core/src/vfs/virtualPathResolver.ts';
 import { validateHlslCalls } from './hlslCallValidator.ts';
 import {
   validateHlslStructuralSyntax,

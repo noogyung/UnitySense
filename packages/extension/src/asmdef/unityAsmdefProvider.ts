@@ -1,6 +1,6 @@
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { normalizePathKey } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+import { normalizePathKey } from '../../../unity-core/src/vfs/virtualPathResolver.ts';
 import {
   type AsmdefRecord,
   AsmdefSchemaAnalyzer,

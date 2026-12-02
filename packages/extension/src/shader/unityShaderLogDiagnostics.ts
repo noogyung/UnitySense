@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import * as vscode from 'vscode';
-import { normalizePathKey } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+import { normalizePathKey } from '../../../unity-core/src/vfs/virtualPathResolver.ts';
 import { resolveUnityEditorLogPath } from '../editor/unityEditorIntegration.ts';
 import {
   matchAndRelocateLogDiagnostics,

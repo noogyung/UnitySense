@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { normalizePathKey } from '../../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+import { normalizePathKey } from '../../../../unity-core/src/vfs/virtualPathResolver.ts';
 import { maskCSharpCommentsAndStrings } from '../../core/csharpLexer.ts';
 import {
   collectCSharpProjectDefines,

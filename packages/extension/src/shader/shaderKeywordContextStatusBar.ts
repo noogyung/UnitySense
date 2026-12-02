@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { isShaderFilePath, SHADER_LANGUAGE_IDS } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+import { isShaderFilePath, SHADER_LANGUAGE_IDS } from '../../../unity-core/src/vfs/virtualPathResolver.ts';
 import {
   extractPreprocessorDirectiveKeywordsAtPosition,
   type PreprocessorKeywordContext,

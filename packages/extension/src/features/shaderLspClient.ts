@@ -8,7 +8,7 @@ import type {
   ServerOptions,
 } from 'vscode-languageclient/node.js';
 import type { UnityProjectContext } from '../contracts/index.ts';
-import { isShaderFilePath, SHADER_FILE_EXTENSIONS, SHADER_LANGUAGE_IDS } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+import { isShaderFilePath, SHADER_FILE_EXTENSIONS, SHADER_LANGUAGE_IDS } from '../../../unity-core/src/vfs/virtualPathResolver.ts';
 
 const SHADER_EXT_GLOB = `**/*.{${SHADER_FILE_EXTENSIONS.map((e) => e.slice(1)).join(',')}}`;
 const SHADER_LANG_SET = new Set<string>(SHADER_LANGUAGE_IDS);

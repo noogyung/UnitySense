@@ -3,12 +3,12 @@ import * as vscode from 'vscode';
 import {
   extractMemberChainExpression,
   type IncludeDependencyGraph,
-} from '../../../../shader-lsp/src/indexer/hlslIncludeGraph.ts';
+} from '../../../../unity-core/src/shader/indexer/hlslIncludeGraph.ts';
 import {
   isLineVisibleInPass,
   type ParsedHlslFile,
-} from '../../../../shader-lsp/src/indexer/hlslSymbolTable.ts';
-import { isShaderFilePath, normalizePathKey } from '../../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+} from '../../../../unity-core/src/shader/indexer/hlslSymbolTable.ts';
+import { isShaderFilePath, normalizePathKey } from '../../../../unity-core/src/vfs/virtualPathResolver.ts';
 import {
   SCALAR_OR_VECTOR_TYPE_RE,
   SHADER_KEYWORDS_SKIP,

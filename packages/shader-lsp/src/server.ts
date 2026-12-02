@@ -13,12 +13,12 @@ import {
   type InitializeParams,
 } from 'vscode-languageserver/node.js';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import type { ShaderSymbolIndex, UnityProjectContext } from '../../extension/src/contracts/index.ts';
-import { IncludeDependencyGraph } from './indexer/hlslIncludeGraph.ts';
-import { ShaderDefinitionProvider } from './providers/definitionProvider.ts';
-import { ShaderCompletionProvider } from './providers/completionProvider.ts';
-import { ShaderHoverProvider } from './providers/hoverProvider.ts';
-import { isShaderFilePath, normalizePathKey } from './vfs/virtualPathResolver.ts';
+import type { ShaderSymbolIndex, UnityProjectContext } from '../../unity-core/src/contracts/index.ts';
+import { IncludeDependencyGraph } from '../../unity-core/src/shader/indexer/hlslIncludeGraph.ts';
+import { ShaderDefinitionProvider } from '../../unity-core/src/shader/providers/definitionProvider.ts';
+import { ShaderCompletionProvider } from '../../unity-core/src/shader/providers/completionProvider.ts';
+import { ShaderHoverProvider } from '../../unity-core/src/shader/providers/hoverProvider.ts';
+import { isShaderFilePath, normalizePathKey } from '../../unity-core/src/vfs/virtualPathResolver.ts';
 
 function walkShaderFiles(dir: string, out: string[] = []): string[] {
   if (!fs.existsSync(dir)) return out;

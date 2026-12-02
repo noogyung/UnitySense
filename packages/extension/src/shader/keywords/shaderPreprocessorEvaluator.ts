@@ -1,4 +1,4 @@
-import { blankShaderCommentsPreservingLayout } from '../../../../shader-lsp/src/parser/shaderLabVirtualDoc.ts';
+import { blankShaderCommentsPreservingLayout } from '../../../../unity-core/src/shader/parser/shaderLabVirtualDoc.ts';
 
 export interface InactivePreprocessorRange {
   startLine: number;

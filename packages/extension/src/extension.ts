@@ -1,9 +1,9 @@
 import path from 'node:path';
 import * as vscode from 'vscode';
-import type { IncludeDependencyGraph } from '../../shader-lsp/src/indexer/hlslIncludeGraph.ts';
-import type { ShaderCompletionProvider } from '../../shader-lsp/src/providers/completionProvider.ts';
-import type { ShaderDefinitionProvider } from '../../shader-lsp/src/providers/definitionProvider.ts';
-import type { ShaderHoverProvider } from '../../shader-lsp/src/providers/hoverProvider.ts';
+import type { IncludeDependencyGraph } from '../../unity-core/src/shader/indexer/hlslIncludeGraph.ts';
+import type { ShaderCompletionProvider } from '../../unity-core/src/shader/providers/completionProvider.ts';
+import type { ShaderDefinitionProvider } from '../../unity-core/src/shader/providers/definitionProvider.ts';
+import type { ShaderHoverProvider } from '../../unity-core/src/shader/providers/hoverProvider.ts';
 import type { DaemonClientTransport, UnityAssetUsageCodeLensProvider, UnityDaemonClient } from './codelens/unityAssetUsageCodeLensProvider.ts';
 import type { UnityEventCompletionProvider } from './completion/unityEventGenerator.ts';
 import type { UnityStringCompletionProvider } from './completion/unityStringCompletionProvider.ts';

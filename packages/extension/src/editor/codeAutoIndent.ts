@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import {
   isShaderFilePath,
   SHADER_LANGUAGE_IDS,
-} from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+} from '../../../unity-core/src/vfs/virtualPathResolver.ts';
 import {
   autoIndentText,
   computeAutoIndentEdits,

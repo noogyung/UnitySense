@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { normalizePathKey } from '../../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+import { normalizePathKey } from '../../../../unity-core/src/vfs/virtualPathResolver.ts';
 import type { ProjectSettingsCache } from '../../contracts/index.ts';
 import { isUnityEditorRunning } from '../../editor/unityEditorIntegration.ts';
 import {

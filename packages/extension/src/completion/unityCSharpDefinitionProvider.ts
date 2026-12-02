@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { normalizePathKey } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+import { normalizePathKey } from '../../../unity-core/src/vfs/virtualPathResolver.ts';
 import type { ProjectSettingsCache } from '../contracts/index.ts';
 import { openAssetInUnityEditor } from '../editor/unityEditorIntegration.ts';
 import {

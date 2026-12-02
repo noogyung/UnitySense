@@ -1,12 +1,12 @@
 import * as vscode from 'vscode';
-import type { IncludeDependencyGraph } from '../../../shader-lsp/src/indexer/hlslIncludeGraph.ts';
-import type { ShaderCompletionProvider } from '../../../shader-lsp/src/providers/completionProvider.ts';
-import type { ShaderDefinitionProvider } from '../../../shader-lsp/src/providers/definitionProvider.ts';
-import type { ShaderHoverProvider } from '../../../shader-lsp/src/providers/hoverProvider.ts';
+import type { IncludeDependencyGraph } from '../../../unity-core/src/shader/indexer/hlslIncludeGraph.ts';
+import type { ShaderCompletionProvider } from '../../../unity-core/src/shader/providers/completionProvider.ts';
+import type { ShaderDefinitionProvider } from '../../../unity-core/src/shader/providers/definitionProvider.ts';
+import type { ShaderHoverProvider } from '../../../unity-core/src/shader/providers/hoverProvider.ts';
 import {
   SHADER_FILE_EXTENSIONS,
   SHADER_LANGUAGE_IDS,
-} from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+} from '../../../unity-core/src/vfs/virtualPathResolver.ts';
 import type { ShaderSymbolIndex, UnityProjectContext } from '../contracts/index.ts';
 import {
   findCustomEditorAtPosition,
