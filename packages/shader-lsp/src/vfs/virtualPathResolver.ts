@@ -2,31 +2,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
-  PackageResolutionSource,
   ResolvedPackageEntry,
   UnityProjectContext,
   VirtualPathMapping,
 } from '../../../extension/src/contracts/index.ts';
+import {
+  detectLockPath,
+  findPackageCacheFallback,
+  getDirectorySignature,
+  getFileSignature,
+  isDirentDirectory,
+  isDirentFile,
+  scanPackageMap,
+} from './packageCacheScanner.ts';
 
 export interface VirtualDirectoryEntry {
   name: string;
   virtualPath: string;
   isDirectory: boolean;
   physicalPath: string;
-}
-
-interface ManifestJson {
-  dependencies?: Record<string, string>;
-}
-
-interface PackagesLockJson {
-  dependencies?: Record<
-    string,
-    {
-      version?: string;
-      source?: string;
-    }
-  >;
 }
 
 export const SHADER_FILE_EXTENSIONS = [
@@ -94,29 +88,6 @@ export function normalizePathKey(filePathOrUri: string): string {
     : resolved;
 }
 
-function compareSemverDesc(a: string, b: string): number {
-  const parse = (ver: string) => {
-    const [core, pre = ''] = ver.split('-', 2);
-    const nums = core.split('.').map((part) => {
-      const n = Number.parseInt(part, 10);
-      return Number.isFinite(n) ? n : -1;
-    });
-    return { nums, pre };
-  };
-  const pa = parse(a);
-  const pb = parse(b);
-  const len = Math.max(pa.nums.length, pb.nums.length);
-  for (let i = 0; i < len; i++) {
-    const va = pa.nums[i] ?? 0;
-    const vb = pb.nums[i] ?? 0;
-    if (va !== vb) return vb - va;
-  }
-  // Stable release outranks prerelease
-  if (pa.pre === '' && pb.pre !== '') return -1;
-  if (pa.pre !== '' && pb.pre === '') return 1;
-  return pb.pre.localeCompare(pa.pre);
-}
-
 const PACKAGE_MAP_TTL_MS = 1500;
 
 export class UnityVirtualPathResolver {
@@ -157,78 +128,17 @@ export class UnityVirtualPathResolver {
     return this.packageMap;
   }
 
-  private getFileSignature(filePath: string | null): string {
-    if (!filePath || !fs.existsSync(filePath)) {
-      return 'missing';
-    }
-    try {
-      const st = fs.statSync(filePath);
-      return `${st.mtimeMs}:${st.size}:${st.ctimeMs}`;
-    } catch {
-      return 'error';
-    }
-  }
-
-  private getDirectorySignature(dirPath: string): string {
-    if (!dirPath || !fs.existsSync(dirPath)) {
-      return 'missing';
-    }
-    try {
-      const st = fs.statSync(dirPath);
-      const count = fs.readdirSync(dirPath).length;
-      return `${st.mtimeMs}:${count}`;
-    } catch {
-      return 'error';
-    }
-  }
-
-  private detectLockPath(): string | null {
-    if (this.context.packagesLockPath && fs.existsSync(this.context.packagesLockPath)) {
-      return this.context.packagesLockPath;
-    }
-    const candidate = path.join(this.context.projectRoot, 'Packages', 'packages-lock.json');
-    if (fs.existsSync(candidate)) {
-      this.context.packagesLockPath = candidate;
-      return candidate;
-    }
-    return null;
-  }
-
-  private isDirentDirectory(dirPath: string, entry: fs.Dirent): boolean {
-    if (entry.isDirectory()) return true;
-    if (entry.isSymbolicLink()) {
-      try {
-        return fs.statSync(path.join(dirPath, entry.name)).isDirectory();
-      } catch {
-        return false;
-      }
-    }
-    return false;
-  }
-
-  private isDirentFile(dirPath: string, entry: fs.Dirent): boolean {
-    if (entry.isFile()) return true;
-    if (entry.isSymbolicLink()) {
-      try {
-        return fs.statSync(path.join(dirPath, entry.name)).isFile();
-      } catch {
-        return false;
-      }
-    }
-    return false;
-  }
-
   public refreshPackageMap(force = false): Map<string, ResolvedPackageEntry> {
     const now = Date.now();
-    const lockPath = this.detectLockPath();
-    const curManifestSig = this.getFileSignature(this.context.manifestPath);
-    const curLockSig = this.getFileSignature(lockPath);
+    const lockPath = detectLockPath(this.context);
+    const curManifestSig = getFileSignature(this.context.manifestPath);
+    const curLockSig = getFileSignature(lockPath);
     const shouldCheckCacheDir =
       force ||
       this.lastPackageMapCheckAt === 0 ||
       now - this.lastPackageMapCheckAt >= PACKAGE_MAP_TTL_MS;
     const curCacheSig = shouldCheckCacheDir
-      ? this.getDirectorySignature(
+      ? getDirectorySignature(
           path.join(this.context.projectRoot, 'Library', 'PackageCache'),
         )
       : this.packageCacheSignature;
@@ -248,186 +158,11 @@ export class UnityVirtualPathResolver {
     this.manifestSignature = curManifestSig;
     this.lockSignature = curLockSig;
     this.packageCacheSignature = curCacheSig;
-    this.packageMap.clear();
-    this.embeddedFolderByPkgName.clear();
-    this.scanEmbeddedPackages();
 
-    let manifestDeps: Record<string, string> = {};
-    if (fs.existsSync(this.context.manifestPath)) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(this.context.manifestPath, 'utf8')) as ManifestJson;
-        manifestDeps = parsed.dependencies ?? {};
-      } catch {
-        manifestDeps = {};
-      }
-    }
-
-    if (lockPath && fs.existsSync(lockPath)) {
-      try {
-        const lockParsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as PackagesLockJson;
-        const deps = lockParsed.dependencies ?? {};
-        for (const [pkgName, info] of Object.entries(deps)) {
-          const rawSource = info.source ?? 'registry';
-          const version = info.version ?? manifestDeps[pkgName] ?? '';
-          const resolved = this.resolvePackageEntryRoot(pkgName, version, rawSource);
-          if (resolved) {
-            this.packageMap.set(pkgName, resolved);
-          }
-        }
-      } catch {
-        // Fall through to manifest/disk discovery
-      }
-    }
-
-    for (const [pkgName, spec] of Object.entries(manifestDeps)) {
-      if (this.packageMap.has(pkgName)) continue;
-      if (spec.startsWith('file:')) {
-        const resolved = this.resolvePackageEntryRoot(pkgName, spec, 'local');
-        if (resolved) this.packageMap.set(pkgName, resolved);
-      } else {
-        const resolved = this.resolvePackageEntryRoot(pkgName, spec, 'registry');
-        if (resolved) this.packageMap.set(pkgName, resolved);
-      }
-    }
-
-    for (const [pkgName, folderPath] of this.embeddedFolderByPkgName.entries()) {
-      if (!this.packageMap.has(pkgName)) {
-        this.packageMap.set(pkgName, {
-          packageName: pkgName,
-          version: 'embedded',
-          source: 'embedded',
-          physicalRoot: folderPath,
-        });
-      }
-    }
-
+    const scanned = scanPackageMap(this.context, lockPath);
+    this.packageMap = scanned.packageMap;
+    this.embeddedFolderByPkgName = scanned.embeddedFolderByPkgName;
     return this.packageMap;
-  }
-
-  private scanEmbeddedPackages(): void {
-    const packagesDir = path.join(this.context.projectRoot, 'Packages');
-    if (!fs.existsSync(packagesDir)) return;
-    try {
-      for (const entry of fs.readdirSync(packagesDir, { withFileTypes: true })) {
-        if (!this.isDirentDirectory(packagesDir, entry)) continue;
-        const candidateDir = path.join(packagesDir, entry.name);
-        const pkgJsonPath = path.join(candidateDir, 'package.json');
-        let pkgName = entry.name;
-        if (fs.existsSync(pkgJsonPath)) {
-          try {
-            const parsed = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8')) as { name?: string };
-            if (parsed.name) {
-              pkgName = parsed.name;
-            }
-          } catch {
-            // Keep folder name fallback
-          }
-        }
-        this.embeddedFolderByPkgName.set(pkgName, candidateDir);
-      }
-    } catch {
-      // Ignore scan failure
-    }
-  }
-
-  private resolvePackageEntryRoot(
-    pkgName: string,
-    version: string,
-    rawSource: string,
-  ): ResolvedPackageEntry | null {
-    const packagesDir = path.join(this.context.projectRoot, 'Packages');
-
-    if (rawSource === 'embedded') {
-      const direct = path.join(packagesDir, pkgName);
-      if (fs.existsSync(direct)) {
-        return { packageName: pkgName, version, source: 'embedded', physicalRoot: direct };
-      }
-      const mapped = this.embeddedFolderByPkgName.get(pkgName);
-      if (mapped && fs.existsSync(mapped)) {
-        return { packageName: pkgName, version, source: 'embedded', physicalRoot: mapped };
-      }
-      return null;
-    }
-
-    if (rawSource === 'local') {
-      const cleanSpec = version.replace(/^file:/i, '').trim();
-      const target = path.isAbsolute(cleanSpec)
-        ? cleanSpec
-        : path.resolve(packagesDir, cleanSpec);
-      if (fs.existsSync(target)) {
-        return { packageName: pkgName, version, source: 'local', physicalRoot: target };
-      }
-      return null;
-    }
-
-    const cacheRoot = path.join(this.context.projectRoot, 'Library', 'PackageCache');
-
-    if (rawSource === 'builtin') {
-      if (this.context.builtInPackagesPath) {
-        const target = path.join(this.context.builtInPackagesPath, pkgName);
-        if (fs.existsSync(target)) {
-          return { packageName: pkgName, version, source: 'builtin', physicalRoot: target };
-        }
-      }
-      if (version) {
-        const exactDir = path.join(cacheRoot, `${pkgName}@${version}`);
-        if (fs.existsSync(exactDir)) {
-          return { packageName: pkgName, version, source: 'builtin', physicalRoot: exactDir };
-        }
-      }
-      const fallbackDir = this.findPackageCacheFallback(cacheRoot, pkgName);
-      if (fallbackDir) {
-        return {
-          packageName: pkgName,
-          version: version || 'cached',
-          source: 'packageCacheFallback',
-          physicalRoot: fallbackDir,
-        };
-      }
-      const directCacheDir = path.join(cacheRoot, pkgName);
-      if (fs.existsSync(directCacheDir)) {
-        return { packageName: pkgName, version, source: 'builtin', physicalRoot: directCacheDir };
-      }
-      return null;
-    }
-
-    const source: PackageResolutionSource = rawSource === 'git' ? 'git' : 'registry';
-    if (version) {
-      const exactDir = path.join(cacheRoot, `${pkgName}@${version}`);
-      if (fs.existsSync(exactDir)) {
-        return { packageName: pkgName, version, source, physicalRoot: exactDir };
-      }
-    }
-
-    const fallbackDir = this.findPackageCacheFallback(cacheRoot, pkgName);
-    if (fallbackDir) {
-      return {
-        packageName: pkgName,
-        version: version || 'cached',
-        source: 'packageCacheFallback',
-        physicalRoot: fallbackDir,
-      };
-    }
-
-    return null;
-  }
-
-  private findPackageCacheFallback(cacheRoot: string, pkgName: string): string | null {
-    if (!fs.existsSync(cacheRoot)) return null;
-    const prefix = `${pkgName}@`;
-    try {
-      const entries = fs.readdirSync(cacheRoot, { withFileTypes: true });
-      const matches = entries
-        .filter((e) => this.isDirentDirectory(cacheRoot, e) && e.name.startsWith(prefix))
-        .map((e) => e.name)
-        .sort((a, b) => compareSemverDesc(a.slice(prefix.length), b.slice(prefix.length)));
-      if (matches.length > 0) {
-        return path.join(cacheRoot, matches[0]);
-      }
-    } catch {
-      return null;
-    }
-    return null;
   }
 
   public resolve(virtualOrIncludePath: string, currentFilePath?: string): VirtualPathMapping {
@@ -514,7 +249,7 @@ export class UnityVirtualPathResolver {
       }
     }
 
-    const cacheFallbackRoot = this.findPackageCacheFallback(
+    const cacheFallbackRoot = findPackageCacheFallback(
       path.join(this.context.projectRoot, 'Library', 'PackageCache'),
       pkgName,
     );
@@ -608,14 +343,14 @@ export class UnityVirtualPathResolver {
     try {
       for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
         if (entry.name.endsWith('.meta')) continue;
-        if (this.isDirentDirectory(dirPath, entry)) {
+        if (isDirentDirectory(dirPath, entry)) {
           out.push({
             name: entry.name,
             virtualPath: `${virtualBase}${entry.name}/`,
             isDirectory: true,
             physicalPath: path.join(dirPath, entry.name),
           });
-        } else if (this.isDirentFile(dirPath, entry) && SHADER_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+        } else if (isDirentFile(dirPath, entry) && SHADER_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
           out.push({
             name: entry.name,
             virtualPath: `${virtualBase}${entry.name}`,

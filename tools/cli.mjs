@@ -1011,12 +1011,49 @@ function cmdVerifyInvariants() {
     }
   }
 
-  // 3. Pure-Module `vscode` Import Ban & File Line-Count Ratchet
+  // 3. Pure-Module `vscode` Import Ban & Global File Line-Count Ratchet
   const MAX_SOLID_MODULE_LINES = 450;
   const pureFiles = [
     ...walkFiles(path.join(ROOT, 'packages', 'extension', 'src', 'shader', 'diagnostics'), (f) =>
       f.endsWith('.ts') && !f.endsWith('Adapter.ts'),
     ),
+    ...walkFiles(path.join(ROOT, 'packages', 'extension', 'src', 'shader', 'customEditor'), (f) =>
+      f.endsWith('.ts'),
+    ),
+    ...walkFiles(path.join(ROOT, 'packages', 'extension', 'src', 'editor', 'preprocessor'), (f) =>
+      f.endsWith('.ts'),
+    ),
+    ...walkFiles(path.join(ROOT, 'packages', 'extension', 'src', 'editor', 'indent'), (f) =>
+      f.endsWith('.ts'),
+    ),
+    ...walkFiles(path.join(ROOT, 'packages', 'extension', 'src', 'analyzers', 'rules'), (f) =>
+      f.endsWith('.ts'),
+    ),
+    ...walkFiles(path.join(ROOT, 'packages', 'extension', 'src', 'analyzers', 'fixes'), (f) =>
+      f.endsWith('.ts'),
+    ),
+    ...walkFiles(path.join(ROOT, 'packages', 'extension', 'src', 'completion', 'csharp'), (f) =>
+      f.endsWith('.ts'),
+    ),
+    ...walkFiles(path.join(ROOT, 'packages', 'extension', 'src', 'completion', 'events'), (f) =>
+      f.endsWith('.ts'),
+    ),
+    ...walkFiles(path.join(ROOT, 'packages', 'extension', 'src', 'completion', 'strings'), (f) =>
+      f.endsWith('.ts'),
+    ),
+    path.join(ROOT, 'packages', 'extension', 'src', 'shader', 'keywords', 'shaderKeywordParser.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'shader', 'keywords', 'shaderKeywordState.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'shader', 'keywords', 'shaderPreprocessorEvaluator.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'shader', 'keywords', 'shaderDirectiveContext.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'codelens', 'csharpDeclarationParser.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'codelens', 'codeLensFormatter.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'theme', 'riderTokenColorPalette.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'theme', 'riderThemeDiff.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'watchers', 'unityProjectSettingsParser.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'meta', 'unityMetaGenerator.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'uitoolkit', 'uiToolkitCatalog.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'editor', 'unityEditorLauncher.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'asmdef', 'asmdefSchemaAnalyzer.ts'),
     path.join(ROOT, 'packages', 'extension', 'src', 'git', 'gitBlameParser.ts'),
     path.join(ROOT, 'packages', 'extension', 'src', 'git', 'gitBlameFormatter.ts'),
     path.join(ROOT, 'packages', 'extension', 'src', 'git', 'gitBlameRunner.ts'),
@@ -1032,9 +1069,8 @@ function cmdVerifyInvariants() {
   }
 
   const solidDirs = [
-    path.join(ROOT, 'packages', 'extension', 'src', 'shader', 'diagnostics'),
-    path.join(ROOT, 'packages', 'extension', 'src', 'shader', 'providers'),
-    path.join(ROOT, 'packages', 'extension', 'src', 'git'),
+    path.join(ROOT, 'packages', 'extension', 'src'),
+    path.join(ROOT, 'packages', 'shader-lsp', 'src'),
   ];
   for (const dir of solidDirs) {
     if (!fs.existsSync(dir)) continue;
