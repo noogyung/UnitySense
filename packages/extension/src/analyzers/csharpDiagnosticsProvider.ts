@@ -5,55 +5,24 @@ import {
   collectCSharpProjectDefines,
   evaluateCSharpInactiveRanges,
 } from '../editor/csharpPreprocessorDecorator.ts';
+import {
+  type CSharpDiagnosticContext,
+  type DiagnosticSeverityKind,
+  type HoverTypeKind,
+  type PureDiagnostic,
+  classifyTypeFromHoverText,
+} from './rules/csharpDiagnosticTypes.ts';
+import {
+  EDITOR_CLASS_RE,
+  collectUnityPerformanceDiagnostics,
+} from './rules/unityPerformanceRules.ts';
+import {
+  collectUnityBurstDiagnostics,
+  collectUnitySerializationAndSceneDiagnostics,
+} from './rules/unityBurstAndSerializationRules.ts';
 
-const PERF_CRITICAL_METHODS = new Set([
-  'Update',
-  'FixedUpdate',
-  'LateUpdate',
-  'OnGUI',
-  'OnRenderObject',
-  'OnAnimatorIK',
-]);
-
-const KNOWN_BLITTABLE_OR_UNMANAGED_TYPES = new Set([
-  'bool', 'byte', 'sbyte', 'short', 'ushort', 'int', 'uint', 'long', 'ulong',
-  'float', 'double', 'decimal', 'char', 'void', 'var', 'nint', 'nuint',
-  'IntPtr', 'UIntPtr', 'Guid', 'DateTime', 'TimeSpan',
-  'float2', 'float3', 'float4', 'float2x2', 'float3x3', 'float4x4',
-  'double2', 'double3', 'double4', 'int2', 'int3', 'int4', 'uint2', 'uint3', 'uint4',
-  'bool2', 'bool3', 'bool4', 'half', 'half2', 'half3', 'half4', 'quaternion', 'math',
-  'Vector2', 'Vector3', 'Vector4', 'Vector2Int', 'Vector3Int',
-  'Quaternion', 'Matrix4x4', 'Color', 'Color32', 'Rect', 'Bounds', 'Ray', 'Plane',
-  'NativeArray', 'NativeList', 'NativeHashMap', 'NativeParallelHashMap', 'NativeMultiHashMap',
-  'NativeQueue', 'NativeReference', 'NativeSlice', 'NativeHashSet', 'NativeBitArray',
-  'UnsafeList', 'UnsafeHashMap', 'UnsafePtrList', 'UnsafeUtility',
-  'FixedString32Bytes', 'FixedString64Bytes', 'FixedString128Bytes',
-  'FixedString512Bytes', 'FixedString4096Bytes',
-  'Entity', 'BlobAssetReference', 'JobHandle', 'BurstCompile', 'BurstDiscard',
-  'ReadOnly', 'WriteOnly', 'NativeDisableParallelForRestriction', 'DeallocateOnJobCompletion',
-]);
-
-const KNOWN_MANAGED_REFERENCE_TYPES = new Set([
-  'object', 'Object', 'dynamic', 'List', 'Dictionary', 'HashSet', 'Queue', 'Stack',
-  'LinkedList', 'SortedDictionary', 'ConcurrentDictionary', 'StringBuilder', 'Regex',
-  'GameObject', 'Transform', 'MonoBehaviour', 'Component', 'ScriptableObject',
-  'Behaviour', 'Renderer', 'MeshRenderer', 'Material', 'Shader', 'Texture', 'Texture2D',
-  'Camera', 'Rigidbody', 'Collider', 'Animator', 'AudioSource', 'Canvas',
-  'Action', 'Func', 'Task', 'Exception', 'Delegate', 'Type', 'Thread',
-]);
-
-const CSHARP_KEYWORDS = new Set([
-  'abstract', 'as', 'base', 'break', 'case', 'catch', 'checked', 'class', 'const',
-  'continue', 'default', 'delegate', 'do', 'else', 'enum', 'event', 'explicit', 'extern',
-  'false', 'finally', 'fixed', 'for', 'foreach', 'goto', 'if', 'implicit', 'in',
-  'interface', 'internal', 'is', 'lock', 'namespace', 'new', 'null', 'operator', 'out',
-  'override', 'params', 'private', 'protected', 'public', 'readonly', 'ref', 'return',
-  'sealed', 'sizeof', 'stackalloc', 'static', 'struct', 'switch', 'this', 'throw',
-  'true', 'try', 'typeof', 'unchecked', 'unsafe', 'using', 'virtual', 'volatile', 'while',
-  'yield', 'async', 'await', 'nameof', 'where', 'get', 'set', 'init', 'value', 'partial',
-]);
-
-export type HoverTypeKind = 'class' | 'struct' | 'interface' | 'enum' | 'delegate' | 'unknown';
+export type { HoverTypeKind };
+export { classifyTypeFromHoverText };
 
 export type HoverTypeResolver = (
   doc: vscode.TextDocument,
@@ -76,14 +45,6 @@ function extractHoverText(hovers: vscode.Hover[] | undefined): string {
   return chunks.join('\n');
 }
 
-export function classifyTypeFromHoverText(hoverText: string): HoverTypeKind {
-  if (!hoverText) return 'unknown';
-  // Match C# LSP hover signatures such as: "class Foo.Bar", "struct Foo.Bar", "interface Foo.IBar", "(local variable) class ..."
-  const match = /\b(class|struct|interface|enum|delegate)\s+[A-Za-z_][A-Za-z0-9_.<>]*/.exec(hoverText);
-  if (!match) return 'unknown';
-  return match[1] as HoverTypeKind;
-}
-
 export async function defaultHoverTypeResolver(
   doc: vscode.TextDocument,
   position: vscode.Position,
@@ -103,450 +64,50 @@ export async function defaultHoverTypeResolver(
   }
 }
 
-interface BraceBlock {
-  startLine: number;
-  endLine: number;
-  headerName: string;
-}
-
-function findMatchingBraceEndLine(maskedLines: string[], openLine: number, openCol: number): number {
-  let depth = 0;
-  for (let l = openLine; l < maskedLines.length; l++) {
-    const line = maskedLines[l] ?? '';
-    const startCol = l === openLine ? openCol : 0;
-    for (let c = startCol; c < line.length; c++) {
-      if (line[c] === '{') depth++;
-      else if (line[c] === '}') {
-        depth--;
-        if (depth === 0) return l;
-      }
-    }
+function toVscodeSeverity(severity: DiagnosticSeverityKind): vscode.DiagnosticSeverity {
+  switch (severity) {
+    case 'error':
+      return vscode.DiagnosticSeverity.Error;
+    case 'warning':
+      return vscode.DiagnosticSeverity.Warning;
+    case 'info':
+      return vscode.DiagnosticSeverity.Information;
+    case 'hint':
+      return vscode.DiagnosticSeverity.Hint;
   }
-  return maskedLines.length - 1;
 }
 
-function findExpressionBodySemiLine(
-  maskedLines: string[],
-  arrowLine: number,
-  arrowCol: number,
-): number {
-  let parenDepth = 0;
-  let braceDepth = 0;
-  let bracketDepth = 0;
-  for (let l = arrowLine; l < maskedLines.length; l++) {
-    const ln = maskedLines[l] ?? '';
-    const startCol = l === arrowLine ? arrowCol + 2 : 0;
-    for (let c = startCol; c < ln.length; c++) {
-      const ch = ln[c];
-      if (ch === '(') parenDepth++;
-      else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
-      else if (ch === '{') braceDepth++;
-      else if (ch === '}') {
-        if (braceDepth === 0) return l;
-        braceDepth--;
-      } else if (ch === '[') bracketDepth++;
-      else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
-      else if (ch === ';' && parenDepth === 0 && braceDepth === 0 && bracketDepth === 0) {
-        return l;
-      }
-    }
-  }
-  return arrowLine;
-}
-
-function findPerfCriticalMethodBlocks(maskedLines: string[]): BraceBlock[] {
-  const blocks: BraceBlock[] = [];
-  const methodRe = /(?<!\.)\b(Update|FixedUpdate|LateUpdate|OnGUI|OnRenderObject|OnAnimatorIK)\s*\(\s*(?:int\s+\w+\s*)?\)/;
-
-  for (let i = 0; i < maskedLines.length; i++) {
-    const line = maskedLines[i] ?? '';
-    const m = methodRe.exec(line);
-    if (!m || !PERF_CRITICAL_METHODS.has(m[1])) continue;
-
-    // Locate opening brace or expression-body arrow (`=>`), allowing only whitespace in between
-    let openLine = -1;
-    let openCol = -1;
-    let arrowLine = -1;
-    let arrowCol = -1;
-    let aborted = false;
-    for (let look = i; look <= Math.min(maskedLines.length - 1, i + 2) && !aborted; look++) {
-      const ln = maskedLines[look] ?? '';
-      let c = look === i ? m.index + m[0].length : 0;
-      while (c < ln.length) {
-        const ch = ln[c];
-        if (/\s/.test(ch)) {
-          c++;
-          continue;
-        }
-        if (ch === '{') {
-          openLine = look;
-          openCol = c;
-          break;
-        }
-        if (ch === '=' && ln[c + 1] === '>') {
-          arrowLine = look;
-          arrowCol = c;
-          break;
-        }
-        aborted = true;
-        break;
-      }
-      if (openLine !== -1 || arrowLine !== -1) break;
-    }
-
-    if (openLine !== -1) {
-      const endLine = findMatchingBraceEndLine(maskedLines, openLine, openCol);
-      blocks.push({ startLine: openLine, endLine, headerName: m[1] });
-      i = endLine;
-    } else if (arrowLine !== -1) {
-      const endLine = findExpressionBodySemiLine(maskedLines, arrowLine, arrowCol);
-      blocks.push({ startLine: arrowLine, endLine, headerName: m[1] });
-      i = endLine;
-    }
-  }
-  return blocks;
-}
-
-function findAttributedBlocks(
-  maskedLines: string[],
-  attrPattern: RegExp,
-  skipClassDeclarations = false,
-): BraceBlock[] {
-  const blocks: BraceBlock[] = [];
-  for (let i = 0; i < maskedLines.length; i++) {
-    const line = maskedLines[i] ?? '';
-    const attrMatch = attrPattern.exec(line);
-    if (!attrMatch) continue;
-
-    let openLine = -1;
-    let openCol = -1;
-    let arrowLine = -1;
-    let arrowCol = -1;
-    let aborted = false;
-    let bracketDepth = 0;
-    for (let look = i; look <= Math.min(maskedLines.length - 1, i + 5) && !aborted; look++) {
-      const ln = maskedLines[look] ?? '';
-      const startCol = look === i ? attrMatch.index : 0;
-      for (let c = startCol; c < ln.length; c++) {
-        const ch = ln[c];
-        if (ch === '[') {
-          bracketDepth++;
-        } else if (ch === ']' && bracketDepth > 0) {
-          bracketDepth--;
-        } else if (bracketDepth === 0) {
-          if (ch === '{') {
-            openLine = look;
-            openCol = c;
-            break;
-          }
-          if (ch === '=' && ln[c + 1] === '>') {
-            arrowLine = look;
-            arrowCol = c;
-            break;
-          }
-          if (ch === ';') {
-            aborted = true;
-            break;
-          }
-        }
-      }
-      if (openLine !== -1 || arrowLine !== -1) break;
-    }
-
-    if (openLine !== -1) {
-      if (skipClassDeclarations) {
-        const headerChunks: string[] = [];
-        for (let h = i; h <= openLine; h++) {
-          const ln = maskedLines[h] ?? '';
-          headerChunks.push(h === openLine ? ln.slice(0, openCol) : ln);
-        }
-        if (/\bclass\s+[A-Za-z_]/.test(headerChunks.join(' '))) {
-          continue;
-        }
-      }
-      const endLine = findMatchingBraceEndLine(maskedLines, openLine, openCol);
-      blocks.push({ startLine: openLine, endLine, headerName: 'BurstCompile' });
-      i = endLine;
-    } else if (arrowLine !== -1) {
-      const endLine = findExpressionBodySemiLine(maskedLines, arrowLine, arrowCol);
-      blocks.push({ startLine: arrowLine, endLine, headerName: 'BurstCompile' });
-      i = endLine;
-    }
-  }
-  return blocks;
-}
-
-function findInterpolatedStringStarts(source: string): Map<number, Array<{ col: number; length: number }>> {
-  const result = new Map<number, Array<{ col: number; length: number }>>();
-  let i = 0;
-  let line = 0;
-  let col = 0;
-  const n = source.length;
-
-  const advance = (count: number): void => {
-    for (let k = 0; k < count && i < n; k++) {
-      if (source[i] === '\n') {
-        line++;
-        col = 0;
-      } else {
-        col++;
-      }
-      i++;
-    }
-  };
-
-  const record = (startLine: number, startCol: number, length: number): void => {
-    let arr = result.get(startLine);
-    if (!arr) {
-      arr = [];
-      result.set(startLine, arr);
-    }
-    arr.push({ col: startCol, length });
-  };
-
-  const scanHole = (closingBraceCount: number): void => {
-    let innerBraceDepth = 0;
-    while (i < n) {
-      if (innerBraceDepth === 0 && source[i] === '}') {
-        let closeRun = 0;
-        while (closeRun < closingBraceCount && source[i + closeRun] === '}') {
-          closeRun++;
-        }
-        if (closeRun === closingBraceCount) {
-          advance(closingBraceCount);
-          return;
-        }
-      }
-      if (source[i] === '\\' && (source[i + 1] === '"' || source[i + 1] === "'")) {
-        advance(2);
-        continue;
-      }
-      if (trySkipCommentOrString()) {
-        continue;
-      }
-      if (source[i] === '{') {
-        innerBraceDepth++;
-        advance(1);
-        continue;
-      }
-      if (source[i] === '}' && innerBraceDepth > 0) {
-        innerBraceDepth--;
-        advance(1);
-        continue;
-      }
-      advance(1);
-    }
-  };
-
-  const trySkipCommentOrString = (): boolean => {
-    const ch = source[i];
-    const next = source[i + 1];
-    if ((i === 0 || source[i - 1] === '\n') && (ch === ' ' || ch === '\t' || ch === '#')) {
-      let k = i;
-      while (k < n && (source[k] === ' ' || source[k] === '\t')) {
-        k++;
-      }
-      if (source[k] === '#') {
-        const rest = source.slice(k, Math.min(n, k + 32));
-        if (/^#\s*(?:region|endregion|error|warning|pragma|line|nullable)\b/.test(rest)) {
-          while (i < n && source[i] !== '\n' && source[i] !== '\r') {
-            advance(1);
-          }
-          return true;
-        }
-      }
-    }
-    if (ch === '/' && next === '/') {
-      advance(2);
-      while (i < n && source[i] !== '\n') advance(1);
-      return true;
-    }
-    if (ch === '/' && next === '*') {
-      advance(2);
-      while (i < n) {
-        if (source[i] === '*' && source[i + 1] === '/') {
-          advance(2);
-          break;
-        }
-        advance(1);
-      }
-      return true;
-    }
-
-    let dollarCount = 0;
-    while (i + dollarCount < n && source[i + dollarCount] === '$') dollarCount++;
-    if (source[i + dollarCount] === '"') {
-      let quoteCount = 0;
-      while (i + dollarCount + quoteCount < n && source[i + dollarCount + quoteCount] === '"') quoteCount++;
-      if (quoteCount >= 3) {
-        if (dollarCount > 0) {
-          record(line, col, dollarCount + quoteCount);
-        }
-        advance(dollarCount + quoteCount);
-        while (i < n) {
-          if (source[i] === '"') {
-            let runLen = 0;
-            while (source[i + runLen] === '"') runLen++;
-            advance(runLen);
-            if (runLen >= quoteCount) break;
-            continue;
-          }
-          if (dollarCount > 0 && source[i] === '{') {
-            let openRun = 0;
-            while (source[i + openRun] === '{') openRun++;
-            advance(openRun);
-            if (openRun >= dollarCount) {
-              scanHole(dollarCount);
-            }
-            continue;
-          }
-          advance(1);
-        }
-        return true;
-      }
-    }
-
-    if ((ch === '@' && next === '$' && source[i + 2] === '"') || (ch === '$' && next === '@' && source[i + 2] === '"')) {
-      record(line, col, 3);
-      advance(3);
-      while (i < n) {
-        if (source[i] === '"' && source[i + 1] === '"') {
-          advance(2);
-          continue;
-        }
-        if (source[i] === '"') {
-          advance(1);
-          break;
-        }
-        if (source[i] === '{') {
-          if (source[i + 1] === '{') {
-            advance(2);
-            continue;
-          }
-          advance(1);
-          scanHole(1);
-          continue;
-        }
-        advance(1);
-      }
-      return true;
-    }
-
-    if (ch === '$' && next === '"') {
-      record(line, col, 2);
-      advance(2);
-      while (i < n) {
-        if (source[i] === '\n' || source[i] === '\r') {
-          break;
-        }
-        if (source[i] === '\\' && i + 1 < n) {
-          if (source[i + 1] === '\n' || source[i + 1] === '\r') {
-            break;
-          }
-          advance(2);
-          continue;
-        }
-        if (source[i] === '"') {
-          advance(1);
-          break;
-        }
-        if (source[i] === '{') {
-          if (source[i + 1] === '{') {
-            advance(2);
-            continue;
-          }
-          advance(1);
-          scanHole(1);
-          continue;
-        }
-        advance(1);
-      }
-      return true;
-    }
-
-    if (ch === '@' && next === '"') {
-      advance(2);
-      while (i < n) {
-        if (source[i] === '"' && source[i + 1] === '"') {
-          advance(2);
-          continue;
-        }
-        if (source[i] === '"') {
-          advance(1);
-          break;
-        }
-        advance(1);
-      }
-      return true;
-    }
-
-    if (ch === '"') {
-      advance(1);
-      while (i < n) {
-        if (source[i] === '\n' || source[i] === '\r') {
-          break;
-        }
-        if (source[i] === '\\' && i + 1 < n) {
-          if (source[i + 1] === '\n' || source[i + 1] === '\r') {
-            break;
-          }
-          advance(2);
-          continue;
-        }
-        if (source[i] === '"') {
-          advance(1);
-          break;
-        }
-        advance(1);
-      }
-      return true;
-    }
-
-    if (ch === "'") {
-      advance(1);
-      while (i < n) {
-        if (source[i] === '\n' || source[i] === '\r') break;
-        if (source[i] === '\\' && i + 1 < n) {
-          if (source[i + 1] === '\n' || source[i + 1] === '\r') break;
-          advance(2);
-          continue;
-        }
-        if (source[i] === "'") {
-          advance(1);
-          break;
-        }
-        advance(1);
-      }
-      return true;
-    }
-
-    return false;
-  };
-
-  while (i < n) {
-    if (!trySkipCommentOrString()) {
-      advance(1);
-    }
-  }
-  return result;
-}
-
-function makeDiag(
-  line: number,
-  col: number,
-  length: number,
-  message: string,
-  severity: vscode.DiagnosticSeverity,
-  code: string,
-): vscode.Diagnostic {
+function toVscodeDiagnostic(pure: PureDiagnostic): vscode.Diagnostic {
   const diag = new vscode.Diagnostic(
-    new vscode.Range(line, col, line, col + Math.max(1, length)),
-    message,
-    severity,
+    new vscode.Range(pure.line, pure.col, pure.line, pure.col + Math.max(1, pure.length)),
+    pure.message,
+    toVscodeSeverity(pure.severity),
   );
-  diag.code = code;
+  diag.code = pure.code;
   diag.source = 'UnitySense';
   return diag;
+}
+
+function collectRoslynPerfLines(uri: vscode.Uri): Set<number> {
+  const roslynPerfLines = new Set<number>();
+  const getDiags = (
+    vscode.languages as unknown as {
+      getDiagnostics?: (u: vscode.Uri) => readonly vscode.Diagnostic[];
+    }
+  ).getDiagnostics;
+  if (typeof getDiags === 'function') {
+    for (const existing of getDiags(uri) ?? []) {
+      if (existing.source === 'UnitySense') continue;
+      const codeStr =
+        typeof existing.code === 'object' && existing.code !== null && 'value' in existing.code
+          ? String(existing.code.value)
+          : String(existing.code ?? '');
+      if (codeStr === 'UB1001' || codeStr === 'UB1002') {
+        roslynPerfLines.add(existing.range.start.line);
+      }
+    }
+  }
+  return roslynPerfLines;
 }
 
 export async function collectUnityCSharpDiagnostics(
@@ -576,432 +137,31 @@ export async function collectUnityCSharpDiagnostics(
     }
   }
   const activeMaskedText = maskedLines.join('\n');
-  const diags: vscode.Diagnostic[] = [];
 
   const isInEditorFolder = /[\\/]Editor[\\/]/i.test(fsPath);
-  const editorClassMatch =
-    /\bclass\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:UnityEditor(?:\.[A-Za-z0-9_]+)*\.)?(ShaderGUI|BaseShaderGUI|Editor|EditorWindow|PropertyDrawer|MaterialPropertyDrawer)\b/.exec(
-      activeMaskedText,
-    );
+  const editorClassMatch = EDITOR_CLASS_RE.exec(activeMaskedText);
   const isEditorScript = isInEditorFolder || editorClassMatch !== null;
-  const isLineGuardedByUnityEditor = (targetLine: number): boolean => {
-    const stack: boolean[] = [];
-    for (let i = 0; i <= targetLine && i < maskedLines.length; i++) {
-      const trimmed = (maskedLines[i] ?? '').trim();
-      if (/^#\s*if\b/.test(trimmed)) {
-        const hasPositiveUnityEditor = /\bUNITY_EDITOR\b/.test(trimmed.replace(/!\s*UNITY_EDITOR\b/g, ''));
-        stack.push(hasPositiveUnityEditor);
-      } else if (/^#\s*elif\b/.test(trimmed)) {
-        const hasPositiveUnityEditor = /\bUNITY_EDITOR\b/.test(trimmed.replace(/!\s*UNITY_EDITOR\b/g, ''));
-        if (stack.length > 0) {
-          stack[stack.length - 1] = hasPositiveUnityEditor;
-        }
-      } else if (/^#\s*else\b/.test(trimmed)) {
-        if (stack.length > 0) {
-          stack[stack.length - 1] = false;
-        }
-      } else if (/^#\s*endif\b/.test(trimmed)) {
-        stack.pop();
-      }
-    }
-    return stack.some(Boolean);
+
+  const ctx: CSharpDiagnosticContext = {
+    fsPath,
+    text,
+    lines,
+    maskedLines,
+    activeMaskedText,
+    inactiveLineSet,
+    isInEditorFolder,
+    isEditorScript,
+    cache,
+    roslynPerfLines: collectRoslynPerfLines(doc.uri),
+    hoverResolver: (line, col, typeName) =>
+      hoverResolver(doc, new vscode.Position(line, col), typeName),
   };
 
-  if (
-    /[\\/]Assets[\\/]/i.test(fsPath) &&
-    !isInEditorFolder &&
-    editorClassMatch !== null
-  ) {
-    const baseTypeName = editorClassMatch[2];
-    const matchIdx = editorClassMatch.index;
-    const prefix = activeMaskedText.slice(0, matchIdx);
-    const lastNl = prefix.lastIndexOf('\n');
-    const lineNum = prefix.split('\n').length - 1;
-    if (!isLineGuardedByUnityEditor(lineNum)) {
-      const colNum = lastNl < 0 ? matchIdx : matchIdx - lastNl - 1;
-      const classNameOffset = editorClassMatch[0].indexOf(editorClassMatch[1]);
-      diags.push(
-        makeDiag(
-          lineNum,
-          colNum + Math.max(0, classNameOffset),
-          editorClassMatch[1].length,
-          `[UnitySense] Editor 전용 클래스('${baseTypeName}')가 'Editor' 폴더 외부에 선언되어 Player 어셈블리에서 UnityEditor 참조 오류(CS0246)가 발생할 수 있습니다. 'Editor' 폴더로 이동하거나 '#if UNITY_EDITOR'로 감싸세요.`,
-          vscode.DiagnosticSeverity.Warning,
-          'UB1004',
-        ),
-      );
-    }
-  }
+  const pureDiags: PureDiagnostic[] = [
+    ...collectUnityPerformanceDiagnostics(ctx),
+    ...collectUnitySerializationAndSceneDiagnostics(ctx),
+    ...(await collectUnityBurstDiagnostics(ctx)),
+  ];
 
-  // 1. UB1002: Performance-critical loop uncached lookups (GetComponent / Camera.main / Find*)
-  const roslynPerfLines = new Set<number>();
-  const getDiags = (
-    vscode.languages as unknown as {
-      getDiagnostics?: (uri: vscode.Uri) => readonly vscode.Diagnostic[];
-    }
-  ).getDiagnostics;
-  if (typeof getDiags === 'function') {
-    for (const existing of getDiags(doc.uri) ?? []) {
-      if (existing.source === 'UnitySense') continue;
-      const codeStr =
-        typeof existing.code === 'object' && existing.code !== null && 'value' in existing.code
-          ? String(existing.code.value)
-          : String(existing.code ?? '');
-      if (codeStr === 'UB1001' || codeStr === 'UB1002') {
-        roslynPerfLines.add(existing.range.start.line);
-      }
-    }
-  }
-
-  const perfBlocks = findPerfCriticalMethodBlocks(maskedLines);
-  const perfApiRe =
-    /(?<!\.)\b(?:(?:this\s*\.\s*)?(?:(?:gameObject|transform)\s*\.\s*)?)?(GetComponent(?:InChildren|InParent)?s?(?:\s*<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)+>)?\s*\()|\b(FindObject(?:s)?OfType(?:\s*<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)+>)?\s*\(|Find(?:First|Any)?Objects?ByType(?:\s*<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)+>)?\s*\(|GameObject\.Find\s*\(|Camera\.main\b)/g;
-
-  for (const block of perfBlocks) {
-    for (let l = block.startLine; l <= block.endLine; l++) {
-      if (roslynPerfLines.has(l)) continue;
-      const mLine = maskedLines[l] ?? '';
-      perfApiRe.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = perfApiRe.exec(mLine)) !== null) {
-        const rawApi = m[1] ?? m[2] ?? '';
-        const apiName = rawApi.replace(/\s*\($/, '').trim();
-        const col = m.index + m[0].indexOf(rawApi);
-        diags.push(
-          makeDiag(
-            l,
-            col,
-            apiName.length,
-            `[UnitySense] 성능 민감 컨텍스트(${block.headerName})에서 캐싱되지 않은 '${apiName}' 호출이 감지되었습니다. Awake()에서 참조를 캐싱하세요.`,
-            vscode.DiagnosticSeverity.Warning,
-            'UB1002',
-          ),
-        );
-      }
-    }
-  }
-
-  // 2. UB1003: Uncached Shader / Animator string literal property names
-  const shaderOrAnimMethodRe = /\b(SetFloat|GetFloat|SetInt|GetInt|SetInteger|GetInteger|SetColor|GetColor|SetVector|GetVector|SetTexture|GetTexture|SetMatrix|GetMatrix|SetBuffer|SetBool|GetBool|SetTrigger|ResetTrigger)\s*\(\s*"([^"]+)"/g;
-  // 3. UB3002 & UB3003: Tag / Layer / Scene string validation against ProjectSettingsCache
-  const tagCallRe = /\bCompareTag\s*\(\s*"([^"]+)"\s*\)|\.tag\s*(?:==|!=|=)\s*"([^"]+)"/g;
-  const layerCallRe = /\bLayerMask\.(?:NameToLayer|GetMask)\s*\(\s*"([^"]+)"/g;
-  const sceneCallRe = /\bSceneManager\.(?:LoadScene|LoadSceneAsync)\s*\(\s*"([^"]+)"/g;
-
-  const validTags = new Set(cache.tags);
-  const validLayers = new Set(cache.layers.map((l) => l.name));
-  const enabledSceneNames = new Set<string>();
-  const enabledScenePaths = new Set<string>();
-  for (const sc of cache.buildScenes) {
-    if (!sc.enabled) continue;
-    enabledSceneNames.add(sc.name);
-    enabledScenePaths.add(sc.path);
-    enabledScenePaths.add(sc.path.replace(/^Assets\//i, '').replace(/\.unity$/i, ''));
-  }
-
-  for (let l = 0; l < lines.length; l++) {
-    const rawLine = lines[l] ?? '';
-    const mLine = maskedLines[l] ?? '';
-    if (!rawLine.includes('"')) continue;
-
-    // UB1003
-    if (!isEditorScript) {
-      shaderOrAnimMethodRe.lastIndex = 0;
-      let sm: RegExpExecArray | null;
-      while ((sm = shaderOrAnimMethodRe.exec(rawLine)) !== null) {
-        // Ensure the method call itself is not inside a comment/string
-        if ((mLine[sm.index] ?? ' ') === ' ') continue;
-        const beforeCall = mLine.slice(0, sm.index);
-        const recvMatch = /([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*$/.exec(beforeCall);
-        const receiver = recvMatch ? recvMatch[1] : '';
-        if (
-          receiver === 'PlayerPrefs' ||
-          receiver === 'EditorPrefs' ||
-          receiver === 'AudioMixer' ||
-          /mixer/i.test(receiver)
-        ) {
-          continue;
-        }
-        const methodName = sm[1];
-        const literal = sm[2];
-        const isAnim =
-          methodName === 'SetTrigger' ||
-          methodName === 'ResetTrigger' ||
-          methodName === 'SetBool' ||
-          methodName === 'GetBool' ||
-          methodName === 'SetInteger' ||
-          methodName === 'GetInteger' ||
-          ((methodName === 'SetFloat' || methodName === 'GetFloat') && /anim/i.test(receiver));
-        const helper = isAnim ? 'Animator.StringToHash' : 'Shader.PropertyToID';
-        diags.push(
-          makeDiag(
-            l,
-            sm.index,
-            sm[0].length,
-            `[UnitySense] ${methodName}에서 문자열 리터럴 "${literal}"이(가) 사용되었습니다. ${helper}로 static readonly int 필드에 캐싱하세요.`,
-            vscode.DiagnosticSeverity.Warning,
-            'UB1003',
-          ),
-        );
-      }
-    }
-
-    // UB3002: Tag
-    if (validTags.size > 0) {
-      tagCallRe.lastIndex = 0;
-      let tm: RegExpExecArray | null;
-      while ((tm = tagCallRe.exec(rawLine)) !== null) {
-        if ((mLine[tm.index] ?? ' ') === ' ') continue;
-        const tagVal = tm[1] ?? tm[2];
-        if (tagVal && !validTags.has(tagVal)) {
-          diags.push(
-            makeDiag(
-              l,
-              tm.index,
-              tm[0].length,
-              `[UnitySense] 태그 '${tagVal}'은(는) ProjectSettings/TagManager.asset에 등록되어 있지 않습니다.`,
-              vscode.DiagnosticSeverity.Warning,
-              'UB3002',
-            ),
-          );
-        }
-      }
-    }
-
-    // UB3002: Layer
-    if (validLayers.size > 0) {
-      layerCallRe.lastIndex = 0;
-      let lm: RegExpExecArray | null;
-      while ((lm = layerCallRe.exec(rawLine)) !== null) {
-        if ((mLine[lm.index] ?? ' ') === ' ') continue;
-        const layerVal = lm[1];
-        if (layerVal && !validLayers.has(layerVal)) {
-          diags.push(
-            makeDiag(
-              l,
-              lm.index,
-              lm[0].length,
-              `[UnitySense] 레이어 '${layerVal}'은(는) ProjectSettings/TagManager.asset에 등록되어 있지 않습니다.`,
-              vscode.DiagnosticSeverity.Warning,
-              'UB3002',
-            ),
-          );
-        }
-      }
-    }
-
-    // UB3003: Scene
-    if (enabledSceneNames.size > 0) {
-      sceneCallRe.lastIndex = 0;
-      let scm: RegExpExecArray | null;
-      while ((scm = sceneCallRe.exec(rawLine)) !== null) {
-        if ((mLine[scm.index] ?? ' ') === ' ') continue;
-        const sceneVal = scm[1];
-        if (
-          sceneVal &&
-          !enabledSceneNames.has(sceneVal) &&
-          !enabledScenePaths.has(sceneVal) &&
-          !enabledScenePaths.has(sceneVal.replace(/\.unity$/i, ''))
-        ) {
-          diags.push(
-            makeDiag(
-              l,
-              scm.index,
-              scm[0].length,
-              `[UnitySense] 씬 '${sceneVal}'은(는) EditorBuildSettings.asset의 활성화된 빌드 씬 목록에 없습니다.`,
-              vscode.DiagnosticSeverity.Warning,
-              'UB3003',
-            ),
-          );
-        }
-      }
-    }
-  }
-
-  // 4. UB2001~UB2004: [BurstCompile] checks (only executed if the file contains [BurstCompile])
-  if (/\[\s*BurstCompile\b/.test(activeMaskedText)) {
-    const burstBlocks = findAttributedBlocks(maskedLines, /\[\s*BurstCompile\b/, true);
-    const discardBlocks = findAttributedBlocks(maskedLines, /\[\s*BurstDiscard\b/, false);
-    const interpolatedStarts = findInterpolatedStringStarts(text);
-    const isInDiscard = (line: number) =>
-      discardBlocks.some((db) => line >= db.startLine && line <= db.endLine);
-
-    const typeKindCache = new Map<string, HoverTypeKind>();
-    const resolveType = async (
-      line: number,
-      col: number,
-      typeName: string,
-    ): Promise<HoverTypeKind> => {
-      if (KNOWN_BLITTABLE_OR_UNMANAGED_TYPES.has(typeName)) return 'struct';
-      if (KNOWN_MANAGED_REFERENCE_TYPES.has(typeName)) return 'class';
-      const cached = typeKindCache.get(typeName);
-      if (cached) return cached;
-      const resolved = await hoverResolver(doc, new vscode.Position(line, col), typeName);
-      typeKindCache.set(typeName, resolved);
-      return resolved;
-    };
-
-    const exceptionRe = /\b(try|catch|throw)\b/g;
-    const managedStringRe = /\bstring\b|\bString\b/g;
-    const newTypeRe = /\bnew\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)+>)?\s*(\(|\{|\[)/g;
-    const castTypeRe = /\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*[A-Za-z_(]/g;
-    const declTypeRe = /^\s*(?:(?:public|private|protected|internal|readonly|static)\s+)*([A-Za-z_][A-Za-z0-9_]*)(?:<[^>]+>)?\s+[A-Za-z_][A-Za-z0-9_]*\s*[;=,)]/;
-
-    for (const block of burstBlocks) {
-      for (let l = block.startLine; l <= block.endLine; l++) {
-        if (isInDiscard(l) || inactiveLineSet.has(l)) continue;
-        const mLine = maskedLines[l] ?? '';
-
-        // UB2004: try/catch/throw
-        exceptionRe.lastIndex = 0;
-        let em: RegExpExecArray | null;
-        while ((em = exceptionRe.exec(mLine)) !== null) {
-          diags.push(
-            makeDiag(
-              l,
-              em.index,
-              em[1].length,
-              `[UnitySense] [BurstCompile] 컨텍스트 내부에서 예외 처리 구문 '${em[1]}'은(는) 지원되지 않습니다.`,
-              vscode.DiagnosticSeverity.Warning,
-              'UB2004',
-            ),
-          );
-        }
-
-        // UB2003: managed string type or interpolated string
-        managedStringRe.lastIndex = 0;
-        let stm: RegExpExecArray | null;
-        while ((stm = managedStringRe.exec(mLine)) !== null) {
-          diags.push(
-            makeDiag(
-              l,
-              stm.index,
-              stm[0].length,
-              `[UnitySense] [BurstCompile] 컨텍스트 내부에서 관리 문자열('${stm[0]}')은 허용되지 않습니다. FixedString을 사용하세요.`,
-              vscode.DiagnosticSeverity.Error,
-              'UB2003',
-            ),
-          );
-        }
-        for (const interp of interpolatedStarts.get(l) ?? []) {
-          diags.push(
-            makeDiag(
-              l,
-              interp.col,
-              interp.length,
-              `[UnitySense] [BurstCompile] 컨텍스트 내부에서 문자열 보간($"...")은 허용되지 않습니다.`,
-              vscode.DiagnosticSeverity.Error,
-              'UB2003',
-            ),
-          );
-        }
-
-        // UB2001 / UB2002: `new Type(...)` or `new Type[...]`
-        newTypeRe.lastIndex = 0;
-        let nm: RegExpExecArray | null;
-        while ((nm = newTypeRe.exec(mLine)) !== null) {
-          const typeName = nm[1];
-          const openDelim = nm[2];
-          const typeCol = nm.index + nm[0].indexOf(typeName);
-          if (openDelim === '[') {
-            diags.push(
-              makeDiag(
-                l,
-                typeCol,
-                typeName.length,
-                `[UnitySense] [BurstCompile] 컨텍스트 내부에서 관리 배열('new ${typeName}[]') 할당은 사용할 수 없습니다.`,
-                vscode.DiagnosticSeverity.Error,
-                'UB2001',
-              ),
-            );
-            continue;
-          }
-          if (CSHARP_KEYWORDS.has(typeName)) continue;
-          const kind = await resolveType(l, typeCol, typeName);
-          if (kind === 'class' || kind === 'delegate') {
-            diags.push(
-              makeDiag(
-                l,
-                typeCol,
-                typeName.length,
-                `[UnitySense] [BurstCompile] 컨텍스트 내부에서 참조 타입 '${typeName}'은(는) 사용할 수 없습니다.`,
-                vscode.DiagnosticSeverity.Error,
-                'UB2001',
-              ),
-            );
-          }
-        }
-
-        // UB2002: explicit cast to object/interface (boxing)
-        castTypeRe.lastIndex = 0;
-        let cm: RegExpExecArray | null;
-        while ((cm = castTypeRe.exec(mLine)) !== null) {
-          const typeName = cm[1];
-          if (CSHARP_KEYWORDS.has(typeName) && typeName !== 'object') continue;
-          const typeCol = cm.index + cm[0].indexOf(typeName);
-          if (typeName === 'object' || typeName === 'Object') {
-            diags.push(
-              makeDiag(
-                l,
-                typeCol,
-                typeName.length,
-                `[UnitySense] [BurstCompile] 컨텍스트 내부에서 '${typeName}'(으)로의 박싱(Boxing)은 금지됩니다.`,
-                vscode.DiagnosticSeverity.Error,
-                'UB2002',
-              ),
-            );
-          } else {
-            const kind = await resolveType(l, typeCol, typeName);
-            if (kind === 'interface') {
-              diags.push(
-                makeDiag(
-                  l,
-                  typeCol,
-                  typeName.length,
-                  `[UnitySense] [BurstCompile] 컨텍스트 내부에서 인터페이스 '${typeName}'(으)로의 박싱(Boxing)은 금지됩니다.`,
-                  vscode.DiagnosticSeverity.Error,
-                  'UB2002',
-                ),
-              );
-            }
-          }
-        }
-
-        // UB2001: field / local variable declaration with reference type
-        const dm = declTypeRe.exec(mLine);
-        if (dm) {
-          const typeName = dm[1];
-          if (typeName !== 'string' && typeName !== 'String' && !CSHARP_KEYWORDS.has(typeName)) {
-            const typeCol = dm.index + dm[0].indexOf(typeName);
-            const kind = await resolveType(l, typeCol, typeName);
-            if (kind === 'class' || kind === 'delegate') {
-              diags.push(
-                makeDiag(
-                  l,
-                  typeCol,
-                  typeName.length,
-                  `[UnitySense] [BurstCompile] 컨텍스트 내부에서 참조 타입 '${typeName}'은(는) 사용할 수 없습니다.`,
-                  vscode.DiagnosticSeverity.Error,
-                  'UB2001',
-                ),
-              );
-            } else if (kind === 'interface') {
-              diags.push(
-                makeDiag(
-                  l,
-                  typeCol,
-                  typeName.length,
-                  `[UnitySense] [BurstCompile] 컨텍스트 내부에서 인터페이스 '${typeName}' 사용(박싱 위험)은 금지됩니다.`,
-                  vscode.DiagnosticSeverity.Error,
-                  'UB2002',
-                ),
-              );
-            }
-          }
-        }
-      }
-    }
-  }
-
-  return diags;
+  return pureDiags.map(toVscodeDiagnostic);
 }
