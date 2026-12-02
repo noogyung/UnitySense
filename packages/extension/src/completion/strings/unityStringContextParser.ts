@@ -1,4 +1,4 @@
-import type { InputActionEntry } from '../../watchers/projectSettingsWatcher.ts';
+import type { InputActionEntry } from '../../watchers/unityProjectSettingsParser.ts';
 
 export type UnityStringContextKind =
   | 'tag'

@@ -125,12 +125,27 @@ export function cmdVerifyInvariants() {
     path.join(ROOT, 'packages', 'extension', 'src', 'core', 'csharpLexer.ts'),
     path.join(ROOT, 'packages', 'extension', 'src', 'core', 'metaGuidReader.ts'),
   ].filter((f) => fs.existsSync(f));
+  const pureRelImportRe = /(?:from|export\s+\*\s+from)\s+['"](\.[^'"]+)['"]/g;
   for (const file of pureFiles) {
     const src = fs.readFileSync(file, 'utf8');
     if (/(?:from\s+['"]vscode['"]|require\s*\(\s*['"]vscode['"]\s*\))/.test(src)) {
       errors.push(
         `[PureDomain] ${path.relative(ROOT, file)} must NOT import 'vscode' (pure logic separation).`,
       );
+    }
+    const dir = path.dirname(file);
+    for (const m of src.matchAll(pureRelImportRe)) {
+      let target = path.resolve(dir, m[1]);
+      if (!fs.existsSync(target) && fs.existsSync(`${target}.ts`)) {
+        target = `${target}.ts`;
+      }
+      if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) continue;
+      const targetSrc = fs.readFileSync(target, 'utf8');
+      if (/(?:from\s+['"]vscode['"]|require\s*\(\s*['"]vscode['"]\s*\))/.test(targetSrc)) {
+        errors.push(
+          `[PureTransitive] ${path.relative(ROOT, file)} must NOT import adapter ${path.relative(ROOT, target)} (which imports 'vscode').`,
+        );
+      }
     }
   }
 

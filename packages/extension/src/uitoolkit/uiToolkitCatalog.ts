@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { UiToolkitElementRef } from '../completion/unityStringCompletionProvider.ts';
+import type { UiToolkitElementRef } from '../completion/strings/unityStringContextParser.ts';
 
 export interface UssPropertyMeta {
   name: string;

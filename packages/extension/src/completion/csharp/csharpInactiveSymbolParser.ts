@@ -2,10 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { normalizePathKey } from '../../../../unity-core/src/vfs/virtualPathResolver.ts';
 import { maskCSharpCommentsAndStrings } from '../../core/csharpLexer.ts';
-import {
-  collectCSharpProjectDefines,
-  evaluateCSharpInactiveRanges,
-} from '../../editor/csharpPreprocessorDecorator.ts';
+import { evaluateCSharpInactiveRanges } from '../../editor/preprocessor/csharpPreprocessorEvaluator.ts';
+import { collectCSharpProjectDefines } from '../../editor/preprocessor/unityDefineResolver.ts';
 
 export interface PureLineSpan {
   line: number;
