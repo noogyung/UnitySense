@@ -1011,7 +1011,44 @@ function cmdVerifyInvariants() {
     }
   }
 
-  // 3. Bundle Artifact Check (when dist/ exists)
+  // 3. Pure-Module `vscode` Import Ban & File Line-Count Ratchet
+  const MAX_SOLID_MODULE_LINES = 450;
+  const pureFiles = [
+    ...walkFiles(path.join(ROOT, 'packages', 'extension', 'src', 'shader', 'diagnostics'), (f) =>
+      f.endsWith('.ts') && !f.endsWith('Adapter.ts'),
+    ),
+    path.join(ROOT, 'packages', 'extension', 'src', 'git', 'gitBlameParser.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'git', 'gitBlameFormatter.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'git', 'gitBlameRunner.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'core', 'csharpLexer.ts'),
+  ].filter((f) => fs.existsSync(f));
+  for (const file of pureFiles) {
+    const src = fs.readFileSync(file, 'utf8');
+    if (/(?:from\s+['"]vscode['"]|require\s*\(\s*['"]vscode['"]\s*\))/.test(src)) {
+      errors.push(
+        `[PureDomain] ${path.relative(ROOT, file)} must NOT import 'vscode' (pure logic separation).`,
+      );
+    }
+  }
+
+  const solidDirs = [
+    path.join(ROOT, 'packages', 'extension', 'src', 'shader', 'diagnostics'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'shader', 'providers'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'git'),
+  ];
+  for (const dir of solidDirs) {
+    if (!fs.existsSync(dir)) continue;
+    for (const file of walkFiles(dir, (f) => f.endsWith('.ts'))) {
+      const lineCount = fs.readFileSync(file, 'utf8').split(/\r?\n/).length;
+      if (lineCount > MAX_SOLID_MODULE_LINES) {
+        errors.push(
+          `[LineRatchet] ${path.relative(ROOT, file)} has ${lineCount} lines (max ${MAX_SOLID_MODULE_LINES}).`,
+        );
+      }
+    }
+  }
+
+  // 4. Bundle Artifact Check (when dist/ exists)
   const extBundle = path.join(ROOT, 'packages', 'extension', 'dist', 'extension.cjs');
   const terminateShDist = path.join(ROOT, 'packages', 'extension', 'dist', 'terminateProcess.sh');
   if (fs.existsSync(extBundle) && !fs.existsSync(terminateShDist)) {

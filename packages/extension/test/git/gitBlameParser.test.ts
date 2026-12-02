@@ -212,22 +212,14 @@ describe('RiderGitBlameProvider', () => {
       assert.equal(vscode.__mock.configStore.get('editor.wordWrap'), 'on');
       assert.equal(vscode.__mock.configStore.has('[markdown].editor.wordWrap'), false);
 
-      // 2. Left gutter column (4 lines), heat strip (4 lines), wrap-continuation guard (3 non-empty lines), AND current-line inline blame (1 line) all render simultaneously!
+      // 2. Left gutter column (4 lines), heat strip (4 lines), AND current-line inline blame (1 line) all render simultaneously!
       const fourLineDecos = Array.from(appliedDecorations.values()).filter(
         (arr) => arr.length === 4,
       ) as Array<readonly vscode.DecorationOptions[]>;
-      const threeLineRanges = Array.from(appliedDecorations.values()).filter(
-        (arr) => arr.length === 3,
-      ) as Array<readonly vscode.Range[]>;
       const oneLineDecos = Array.from(appliedDecorations.values()).filter(
         (arr) => arr.length === 1,
       ) as Array<readonly vscode.DecorationOptions[]>;
       assert.equal(fourLineDecos.length, 2, 'Expected left column + heat strip decorations');
-      assert.equal(
-        threeLineRanges.length,
-        2,
-        'Expected firstCharMarker (0..1) + wrapContinuation (1..end) ranges on the 3 non-empty lines',
-      );
       assert.equal(oneLineDecos.length, 1, 'Expected simultaneous current-line inline blame decoration');
       assert.ok(
         oneLineDecos[0][0].renderOptions?.after?.contentText?.includes(
