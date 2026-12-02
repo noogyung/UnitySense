@@ -4,11 +4,7 @@ import type { IncludeDependencyGraph } from '../../shader-lsp/src/indexer/hlslIn
 import type { ShaderCompletionProvider } from '../../shader-lsp/src/providers/completionProvider.ts';
 import type { ShaderDefinitionProvider } from '../../shader-lsp/src/providers/definitionProvider.ts';
 import type { ShaderHoverProvider } from '../../shader-lsp/src/providers/hoverProvider.ts';
-import type {
-  DaemonClientTransport,
-  UnityAssetUsageCodeLensProvider,
-  UnityDaemonClient,
-} from './codelens/unityAssetUsageCodeLensProvider.ts';
+import type { DaemonClientTransport, UnityAssetUsageCodeLensProvider, UnityDaemonClient } from './codelens/unityAssetUsageCodeLensProvider.ts';
 import type { UnityEventCompletionProvider } from './completion/unityEventGenerator.ts';
 import type { UnityStringCompletionProvider } from './completion/unityStringCompletionProvider.ts';
 import type { UnityProjectContext } from './contracts/index.ts';
@@ -17,20 +13,12 @@ import type { CodeAutoIndentManager } from './editor/codeAutoIndent.ts';
 import { registerAssetFeature } from './features/assetFeature.ts';
 import { registerCSharpFeature } from './features/csharpFeature.ts';
 import { registerEcosystemFeature } from './features/ecosystemFeature.ts';
-import {
-  activateFallbackMode,
-  createMainStatusBar,
-  loadUnityApiDatabase,
-  registerWorkspaceWatchers,
-  setUnityProjectContextKey,
-} from './features/extensionBootstrap.ts';
+import { activateFallbackMode, createMainStatusBar, loadUnityApiDatabase, registerWorkspaceWatchers, setUnityProjectContextKey } from './features/extensionBootstrap.ts';
+import { FeatureRegistry } from './features/featureRegistry.ts';
 import { registerShaderFeature } from './features/shaderFeature.ts';
 import type { RiderGitBlameProvider } from './git/riderGitBlameProvider.ts';
 import type { MetaFileSyncManager } from './meta/metaFileSyncManager.ts';
-import type {
-  ShaderKeywordContextStatusBar,
-  ShaderVariantCodeLensProvider,
-} from './shader/shaderKeywordContextStatusBar.ts';
+import type { ShaderKeywordContextStatusBar, ShaderVariantCodeLensProvider } from './shader/shaderKeywordContextStatusBar.ts';
 import type { RiderHighlightingManager } from './theme/riderHighlightingManager.ts';
 import { ProjectSettingsWatcher } from './watchers/projectSettingsWatcher.ts';
 
@@ -72,16 +60,10 @@ export async function activate(
   options: UnitySenseActivationOptions = {},
 ): Promise<UnitySenseExtensionApi | undefined> {
   const enableWatchers = options.enableWatchers ?? true;
-  const configuredEditorPath = vscode.workspace
-    .getConfiguration('unitySense')
-    .get<string>('unityEditorPath', '');
-
+  const configuredEditorPath = vscode.workspace.getConfiguration('unitySense').get<string>('unityEditorPath', '');
   const contextManager = new UnityProjectContextManager({
     workspaceRoot: options.workspaceRoot,
-    unityEditorPath:
-      options.unityEditorPath !== undefined
-        ? options.unityEditorPath
-        : configuredEditorPath || undefined,
+    unityEditorPath: options.unityEditorPath !== undefined ? options.unityEditorPath : configuredEditorPath || undefined,
     enableWatchers,
   });
 
@@ -93,86 +75,56 @@ export async function activate(
       workspaceRoot: options.workspaceRoot,
       configuredEditorPath,
       enableWatchers,
-      onRegisterDispose: (disposeFn) => {
-        fallbackDispose = disposeFn;
-      },
+      onRegisterDispose: (disposeFn) => { fallbackDispose = disposeFn; },
     });
     return undefined;
   }
 
   setUnityProjectContextKey(true);
-  if (options.cacheDir) {
-    unityContext.cacheDir = path.resolve(options.cacheDir);
-  }
+  if (options.cacheDir) unityContext.cacheDir = path.resolve(options.cacheDir);
 
   const settingsWatcher = new ProjectSettingsWatcher(unityContext, { enableWatchers });
   const initialCache = await settingsWatcher.start();
-
   const outputChannel = vscode.window.createOutputChannel?.('UnitySense');
   const shaderLiveOutputChannel = vscode.window.createOutputChannel?.('UnitySense Shader Live Profiler');
-  const { statusBar: mainStatusBar, refresh: refreshMainStatusBar } = createMainStatusBar(
-    unityContext,
-    initialCache,
-  );
+  const { statusBar: mainStatusBar, refresh: refreshMainStatusBar } = createMainStatusBar(unityContext, initialCache);
 
-  outputChannel?.appendLine(
-    `[UnitySense] 활성화 완료 (Unity ${unityContext.editorVersion}) | 루트: ${unityContext.projectRoot}`,
-  );
-  outputChannel?.appendLine(
-    `[UnitySense] 설정 로드: 태그 ${initialCache.tags.length}개, 레이어 ${initialCache.layers.length}개, 빌드 씬 ${initialCache.buildScenes.length}개`,
-  );
+  outputChannel?.appendLine(`[UnitySense] 활성화 완료 (Unity ${unityContext.editorVersion}) | 루트: ${unityContext.projectRoot}`);
+  outputChannel?.appendLine(`[UnitySense] 설정 로드: 태그 ${initialCache.tags.length}개, 레이어 ${initialCache.layers.length}개, 빌드 씬 ${initialCache.buildScenes.length}개`);
 
   const apiDatabase = loadUnityApiDatabase(context.extensionPath);
   const getActiveContext = () => contextManager.context ?? unityContext;
 
   const shaderFeature = registerShaderFeature({
-    extensionContext: context,
-    unityContext,
-    getActiveContext,
-    enableWatchers,
-    outputChannel,
-    shaderLiveOutputChannel,
-    disableLspClient: options.disableLspClient,
+    extensionContext: context, unityContext, getActiveContext, enableWatchers,
+    outputChannel, shaderLiveOutputChannel, disableLspClient: options.disableLspClient,
   });
-
   const ecosystemFeature = await registerEcosystemFeature({
-    extensionContext: context,
-    projectRoot: unityContext.projectRoot,
-    enableWatchers,
+    extensionContext: context, projectRoot: unityContext.projectRoot, enableWatchers,
   });
-
   const csharpFeature = registerCSharpFeature({
-    projectRoot: unityContext.projectRoot,
-    editorVersion: unityContext.editorVersion,
-    getEditorVersion: () => getActiveContext().editorVersion,
-    apiDatabase,
-    settingsWatcher,
-    getShaderIndex: shaderFeature.getShaderIndex,
-    getProjectShaderKeywords: shaderFeature.getProjectShaderKeywords,
-    getUiToolkitElements: ecosystemFeature.getUiToolkitElements,
-    enableWatchers,
+    projectRoot: unityContext.projectRoot, editorVersion: unityContext.editorVersion,
+    getEditorVersion: () => getActiveContext().editorVersion, apiDatabase, settingsWatcher,
+    getShaderIndex: shaderFeature.getShaderIndex, getProjectShaderKeywords: shaderFeature.getProjectShaderKeywords,
+    getUiToolkitElements: ecosystemFeature.getUiToolkitElements, enableWatchers,
   });
-
   const assetFeature = registerAssetFeature({
-    projectRoot: unityContext.projectRoot,
-    extensionPath: context.extensionPath,
-    cacheDir: unityContext.cacheDir,
-    eventCompletionProvider: csharpFeature.eventCompletionProvider,
-    daemonTransportFactory: options.daemonTransportFactory,
-    outputChannel,
-    enableWatchers,
+    projectRoot: unityContext.projectRoot, extensionPath: context.extensionPath, cacheDir: unityContext.cacheDir,
+    eventCompletionProvider: csharpFeature.eventCompletionProvider, daemonTransportFactory: options.daemonTransportFactory,
+    outputChannel, enableWatchers,
   });
 
-  const disposables: vscode.Disposable[] = [
-    ...(outputChannel ? [outputChannel] : []),
-    ...(shaderLiveOutputChannel ? [shaderLiveOutputChannel] : []),
-    mainStatusBar,
-    contextManager,
-    settingsWatcher,
-    ...shaderFeature.disposables,
-    ...ecosystemFeature.disposables,
-    ...csharpFeature.disposables,
-    ...assetFeature.disposables,
+  const registry = new FeatureRegistry();
+  if (outputChannel) registry.registerDisposable('output:main', outputChannel);
+  if (shaderLiveOutputChannel) registry.registerDisposable('output:shader-live', shaderLiveOutputChannel);
+  registry.registerDisposable('statusBar:main', mainStatusBar);
+  registry.registerDisposable('core:contextManager', contextManager);
+  registry.registerDisposable('core:settingsWatcher', settingsWatcher);
+  registry.registerGroup('shader', shaderFeature.disposables);
+  registry.registerGroup('ecosystem', ecosystemFeature.disposables);
+  registry.registerGroup('csharp', csharpFeature.disposables);
+  registry.registerGroup('asset', assetFeature.disposables);
+  registry.registerGroup('events:workspace', [
     contextManager.onDidChangeContext((nextCtx) => {
       if (!nextCtx) return;
       settingsWatcher.updateContext(nextCtx);
@@ -182,29 +134,20 @@ export async function activate(
     settingsWatcher.onDidUpdateCache((nextCache) => {
       refreshMainStatusBar(getActiveContext(), nextCache);
       for (const openDoc of vscode.workspace.textDocuments) {
-        if (openDoc.languageId === 'csharp') {
-          void csharpFeature.updateCSharpDiagnostics(openDoc);
-        }
+        if (openDoc.languageId === 'csharp') void csharpFeature.updateCSharpDiagnostics(openDoc);
       }
     }),
     vscode.workspace.onDidOpenTextDocument((doc) => {
       shaderFeature.updateShaderDiagnostics(doc);
       void csharpFeature.updateCSharpDiagnostics(doc);
     }),
-    vscode.workspace.onDidChangeTextDocument((e) => {
-      shaderFeature.scheduleShaderDiagnostics(e.document);
-    }),
-  ];
+    vscode.workspace.onDidChangeTextDocument((e) => shaderFeature.scheduleShaderDiagnostics(e.document)),
+  ]);
 
   if (enableWatchers) {
-    registerWorkspaceWatchers({
-      unityContext,
-      getActiveContext,
-      shaderFeature,
-      ecosystemFeature,
-      csharpFeature,
-      disposables,
-    });
+    const watcherDisposables: vscode.Disposable[] = [];
+    registerWorkspaceWatchers({ unityContext, getActiveContext, shaderFeature, ecosystemFeature, csharpFeature, disposables: watcherDisposables });
+    registry.registerGroup('watchers', watcherDisposables);
   }
 
   for (const openDoc of vscode.workspace.textDocuments) {
@@ -218,11 +161,8 @@ export async function activate(
 
   let disposed = false;
   const api: UnitySenseExtensionApi = {
-    context: unityContext,
-    contextManager,
-    settingsWatcher,
-    daemonClient: assetFeature.daemonClient,
-    shaderGraph: shaderFeature.shaderGraph,
+    context: unityContext, contextManager, settingsWatcher,
+    daemonClient: assetFeature.daemonClient, shaderGraph: shaderFeature.shaderGraph,
     shaderDefinitionProvider: shaderFeature.shaderDefinitionProvider,
     shaderCompletionProvider: shaderFeature.shaderCompletionProvider,
     shaderHoverProvider: shaderFeature.shaderHoverProvider,
@@ -239,16 +179,8 @@ export async function activate(
       if (disposed) return;
       disposed = true;
       setUnityProjectContextKey(false);
-      while (disposables.length > 0) {
-        try {
-          disposables.pop()?.dispose();
-        } catch {
-          // Ignore individual disposal failures during teardown
-        }
-      }
-      if (activeApi === api) {
-        activeApi = undefined;
-      }
+      registry.disposeAll();
+      if (activeApi === api) activeApi = undefined;
     },
   };
 
