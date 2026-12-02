@@ -1,111 +1,27 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import { normalizePathKey } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
+import {
+  type AsmdefRecord,
+  AsmdefSchemaAnalyzer,
+  UNITY_ASMDEF_PLATFORMS,
+} from './asmdefSchemaAnalyzer.ts';
 
-export interface AsmdefRecord {
-  name: string;
-  guid: string | null;
-  filePath: string;
-  isAsmref: boolean;
-  references: string[];
-  rawReference?: string;
-}
+export type { AsmdefRecord };
 
-const UNITY_ASMDEF_PLATFORMS = [
-  'Editor',
-  'WindowsStandalone32',
-  'WindowsStandalone64',
-  'OSXUniversal',
-  'LinuxStandalone64',
-  'Android',
-  'iOS',
-  'WebGL',
-  'PS4',
-  'PS5',
-  'XboxOne',
-  'GameCoreXboxOne',
-  'GameCoreScarlett',
-  'Switch',
-  'tvOS',
-  'VisionOS',
-];
-
-function walkAsmdefFiles(dir: string, out: string[] = []): string[] {
-  if (!fs.existsSync(dir)) return out;
-  const stack = [path.resolve(dir)];
-  const visitedRealDirs = new Set<string>();
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (!current) continue;
-    let realCurrent: string;
-    try {
-      realCurrent = fs.realpathSync(current);
-    } catch {
-      continue;
-    }
-    const dirKey = process.platform === 'win32' ? realCurrent.toLowerCase() : realCurrent;
-    if (visitedRealDirs.has(dirKey)) continue;
-    visitedRealDirs.add(dirKey);
-
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(current, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (entry.name.startsWith('.')) continue;
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        stack.push(full);
-      } else if (entry.isSymbolicLink()) {
-        try {
-          const st = fs.statSync(full);
-          if (st.isDirectory()) {
-            stack.push(full);
-          } else if (st.isFile() && /\.(?:asmdef|asmref)$/i.test(entry.name)) {
-            out.push(full);
-          }
-        } catch {
-          // Ignore broken symlinks
-        }
-      } else if (entry.isFile() && /\.(?:asmdef|asmref)$/i.test(entry.name)) {
-        out.push(full);
-      }
-    }
-  }
-  return out;
-}
-
-function readMetaGuid(assetPath: string): string | null {
-  const metaPath = `${assetPath}.meta`;
-  if (!fs.existsSync(metaPath)) return null;
-  try {
-    const content = fs.readFileSync(metaPath, 'utf8');
-    const match = /^\s*guid:\s*([0-9a-fA-F]{32})\b/m.exec(content);
-    return match ? match[1].toLowerCase() : null;
-  } catch {
-    return null;
-  }
-}
-
+/** VS Code adapter providing InlayHints, Definition, Completion, and Diagnostics for `.asmdef`/`.asmref`. */
 export class UnityAsmdefProvider implements vscode.Disposable {
-  private readonly projectRoot: string;
-  private byName = new Map<string, AsmdefRecord>();
-  private byGuid = new Map<string, AsmdefRecord>();
-  private byPath = new Map<string, AsmdefRecord>();
-  private dirty = true;
+  private readonly analyzer: AsmdefSchemaAnalyzer;
   private readonly onDidChangeInlayHintsEmitter = new vscode.EventEmitter<void>();
   public readonly onDidChangeInlayHints: vscode.Event<void> =
     this.onDidChangeInlayHintsEmitter.event;
 
   constructor(projectRoot: string) {
-    this.projectRoot = path.resolve(projectRoot);
+    this.analyzer = new AsmdefSchemaAnalyzer(projectRoot);
   }
 
   public invalidate(): void {
-    this.dirty = true;
+    this.analyzer.invalidate();
     this.onDidChangeInlayHintsEmitter.fire();
   }
 
@@ -113,101 +29,22 @@ export class UnityAsmdefProvider implements vscode.Disposable {
     this.onDidChangeInlayHintsEmitter.dispose();
   }
 
-  private ensureIndex(): void {
-    if (!this.dirty) return;
-    this.byName.clear();
-    this.byGuid.clear();
-    this.byPath.clear();
-
-    // Scan workspace Assets/ and embedded Packages/ before Library/PackageCache
-    // so workspace/embedded definitions always override cached package versions.
-    const files = [
-      ...walkAsmdefFiles(path.join(this.projectRoot, 'Assets')),
-      ...walkAsmdefFiles(path.join(this.projectRoot, 'Packages')),
-      ...walkAsmdefFiles(path.join(this.projectRoot, 'Library', 'PackageCache')),
-    ];
-
-    for (const filePath of files) {
-      try {
-        const raw = fs.readFileSync(filePath, 'utf8');
-        const parsed = JSON.parse(raw) as {
-          name?: string;
-          references?: string[];
-          reference?: string;
-        };
-        const isAsmref = filePath.toLowerCase().endsWith('.asmref');
-        const guid = readMetaGuid(filePath);
-        const name = parsed.name ?? path.basename(filePath, path.extname(filePath));
-        const references = Array.isArray(parsed.references)
-          ? parsed.references.filter((r): r is string => typeof r === 'string')
-          : typeof parsed.reference === 'string'
-            ? [parsed.reference]
-            : [];
-        const rec: AsmdefRecord = {
-          name,
-          guid,
-          filePath,
-          isAsmref,
-          references,
-          rawReference: parsed.reference,
-        };
-        const normPath = path.resolve(filePath).toLowerCase();
-        if (!this.byPath.has(normPath)) {
-          this.byPath.set(normPath, rec);
-        }
-        if (!isAsmref && parsed.name) {
-          if (this.byName.has(parsed.name)) {
-            continue;
-          }
-          this.byName.set(parsed.name, rec);
-        }
-        if (guid && !this.byGuid.has(guid)) {
-          this.byGuid.set(guid, rec);
-        }
-      } catch {
-        // Ignore malformed asmdef JSON
-      }
-    }
-    this.dirty = false;
-  }
-
   public resolveReference(refValue: string, overrideRecord?: AsmdefRecord): AsmdefRecord | undefined {
-    this.ensureIndex();
-    const trimmed = refValue.trim();
-    const guidMatch = /^GUID:([0-9a-fA-F]{32})$/i.exec(trimmed);
-    if (guidMatch) {
-      const targetGuid = guidMatch[1].toLowerCase();
-      if (overrideRecord?.guid && overrideRecord.guid.toLowerCase() === targetGuid) {
-        return overrideRecord;
-      }
-      return this.byGuid.get(targetGuid);
-    }
-    if (overrideRecord && overrideRecord.name === trimmed) {
-      return overrideRecord;
-    }
-    return this.byName.get(trimmed);
+    return this.analyzer.resolveReference(refValue, overrideRecord);
   }
 
   public provideInlayHints(doc: vscode.TextDocument): vscode.InlayHint[] {
     if (!/\.(?:asmdef|asmref)$/i.test(doc.fileName)) return [];
-    this.ensureIndex();
-    const hints: vscode.InlayHint[] = [];
-    const text = doc.getText();
-    const guidRe = /"GUID:([0-9a-fA-F]{32})"/gi;
-    let m: RegExpExecArray | null;
-    while ((m = guidRe.exec(text)) !== null) {
-      const target = this.byGuid.get(m[1].toLowerCase());
-      if (!target) continue;
-      const posAfterQuote = doc.positionAt(m.index + m[0].length);
-      hints.push(
-        new vscode.InlayHint(
-          posAfterQuote,
-          ` → ${target.name}`,
-          vscode.InlayHintKind.Type,
-        ),
+    return this.analyzer
+      .findGuidInlayHints(doc.getText())
+      .map(
+        (h) =>
+          new vscode.InlayHint(
+            doc.positionAt(h.offset),
+            h.label,
+            vscode.InlayHintKind.Type,
+          ),
       );
-    }
-    return hints;
   }
 
   public provideDefinition(
@@ -216,19 +53,9 @@ export class UnityAsmdefProvider implements vscode.Disposable {
   ): vscode.Location | undefined {
     if (!/\.(?:asmdef|asmref)$/i.test(doc.fileName)) return undefined;
     const lineText = doc.lineAt(position.line).text;
-    const quoteRe = /"([^"]+)"/g;
-    let m: RegExpExecArray | null;
-    while ((m = quoteRe.exec(lineText)) !== null) {
-      const start = m.index;
-      const end = m.index + m[0].length;
-      if (position.character >= start && position.character <= end) {
-        const resolved = this.resolveReference(m[1]);
-        if (resolved && fs.existsSync(resolved.filePath)) {
-          return new vscode.Location(vscode.Uri.file(resolved.filePath), new vscode.Position(0, 0));
-        }
-      }
-    }
-    return undefined;
+    const resolvedPath = this.analyzer.findDefinitionPathAtLine(lineText, position.character);
+    if (!resolvedPath) return undefined;
+    return new vscode.Location(vscode.Uri.file(resolvedPath), new vscode.Position(0, 0));
   }
 
   public provideCompletionItems(
@@ -236,7 +63,7 @@ export class UnityAsmdefProvider implements vscode.Disposable {
     position: vscode.Position,
   ): vscode.CompletionItem[] | undefined {
     if (!/\.(?:asmdef|asmref)$/i.test(doc.fileName)) return undefined;
-    this.ensureIndex();
+    this.analyzer.ensureIndex();
 
     const textBefore = doc.getText(new vscode.Range(new vscode.Position(0, 0), position));
     const lastKeyMatch = /"([A-Za-z_]+)"\s*:\s*(?:\[[^\]]*)?(?:"[^"]*)?$/.exec(textBefore);
@@ -317,9 +144,9 @@ export class UnityAsmdefProvider implements vscode.Disposable {
     if (key === 'references' || key === 'reference') {
       const currentDocKey = normalizePathKey(doc.fileName);
       const items: vscode.CompletionItem[] = [];
-      for (const rec of this.byName.values()) {
+      for (const rec of this.analyzer.getNamedRecords()) {
         if (normalizePathKey(rec.filePath) === currentDocKey) continue;
-        const rel = path.relative(this.projectRoot, rec.filePath).replace(/\\/g, '/');
+        const rel = path.relative(this.analyzer.projectRoot, rec.filePath).replace(/\\/g, '/');
         const nameItem = new vscode.CompletionItem(rec.name, vscode.CompletionItemKind.Module);
         nameItem.detail = `[UnitySense] 어셈블리 참조 (${rel})`;
         nameItem.documentation = `[UnitySense] ${rel} 어셈블리를 이름으로 참조합니다.`;
@@ -349,113 +176,15 @@ export class UnityAsmdefProvider implements vscode.Disposable {
 
   public validateDocument(doc: vscode.TextDocument): vscode.Diagnostic[] {
     if (!/\.(?:asmdef|asmref)$/i.test(doc.fileName)) return [];
-    this.ensureIndex();
-
-    const diags: vscode.Diagnostic[] = [];
-    const text = doc.getText();
-    let parsed: { name?: string; references?: string[]; reference?: string };
-    try {
-      parsed = JSON.parse(text) as { name?: string; references?: string[]; reference?: string };
-    } catch {
-      return [];
-    }
-
-    const refs = Array.isArray(parsed.references)
-      ? parsed.references
-      : typeof parsed.reference === 'string'
-        ? [parsed.reference]
-        : [];
-
-    const isAsmref = doc.fileName.toLowerCase().endsWith('.asmref');
-    const selfName = parsed.name ?? path.basename(doc.fileName, path.extname(doc.fileName));
-    const existingByPath = this.byPath.get(normalizePathKey(doc.fileName)) ?? this.byPath.get(path.resolve(doc.fileName).toLowerCase());
-    const overrideRec: AsmdefRecord | undefined =
-      !isAsmref && parsed.name
-        ? {
-            name: selfName,
-            guid: existingByPath?.guid ?? readMetaGuid(doc.fileName),
-            filePath: doc.fileName,
-            isAsmref: false,
-            references: refs.filter((r): r is string => typeof r === 'string'),
-          }
-        : undefined;
-
-    const refsKeyIdx = text.indexOf('"references"');
-    const searchStart = refsKeyIdx >= 0 ? refsKeyIdx : 0;
-    const findRefRange = (refStr: string): vscode.Range => {
-      const idx = text.indexOf(`"${refStr}"`, searchStart);
-      if (idx < 0) return new vscode.Range(0, 0, 0, 1);
-      return new vscode.Range(doc.positionAt(idx + 1), doc.positionAt(idx + 1 + refStr.length));
-    };
-
-    for (const refStr of refs) {
-      if (typeof refStr !== 'string') continue;
-      if (/^GUID:/i.test(refStr) && !this.resolveReference(refStr, overrideRec)) {
-        diags.push(
-          new vscode.Diagnostic(
-            findRefRange(refStr),
-            `[UnitySense] 어셈블리 GUID 참조 '${refStr}'에 해당하는 .asmdef를 찾을 수 없습니다.`,
-            vscode.DiagnosticSeverity.Warning,
-          ),
-        );
-      }
-    }
-
-    // Check cycle starting from this assembly with in-memory dirty JSON overlay
-    if (overrideRec) {
-      const currentCycle = this.detectCycle(selfName, overrideRec);
-      if (currentCycle) {
-        const firstHopName = currentCycle[1];
-        const offendingRef =
-          refs.find(
-            (r) =>
-              typeof r === 'string' &&
-              this.resolveReference(r, overrideRec)?.name === firstHopName,
-          ) ??
-          refs[0] ??
-          '';
-        diags.push(
-          new vscode.Diagnostic(
-            findRefRange(offendingRef),
-            `[UnitySense] 순환 어셈블리 참조가 감지되었습니다: ${currentCycle.join(' -> ')}`,
-            vscode.DiagnosticSeverity.Error,
-          ),
-        );
-      }
-    }
-
-    return diags;
-  }
-
-  private detectCycle(startName: string, overrideRec: AsmdefRecord): string[] | null {
-    const stack: string[] = [startName];
-    const visiting = new Set<string>([startName]);
-    const completed = new Set<string>();
-
-    const getRefsFor = (name: string): string[] => {
-      if (name === overrideRec.name) return overrideRec.references;
-      return this.byName.get(name)?.references ?? [];
-    };
-
-    const dfs = (current: string): string[] | null => {
-      for (const ref of getRefsFor(current)) {
-        const target = this.resolveReference(ref, overrideRec);
-        if (!target) continue;
-        if (target.name === startName) {
-          return [...stack, target.name];
-        }
-        if (visiting.has(target.name) || completed.has(target.name)) continue;
-        visiting.add(target.name);
-        stack.push(target.name);
-        const found = dfs(target.name);
-        if (found) return found;
-        stack.pop();
-        visiting.delete(target.name);
-      }
-      completed.add(current);
-      return null;
-    };
-
-    return dfs(startName);
+    return this.analyzer.validateDocumentText(doc.fileName, doc.getText()).map(
+      (d) =>
+        new vscode.Diagnostic(
+          new vscode.Range(doc.positionAt(d.startOffset), doc.positionAt(d.endOffset)),
+          d.message,
+          d.severity === 'error'
+            ? vscode.DiagnosticSeverity.Error
+            : vscode.DiagnosticSeverity.Warning,
+        ),
+    );
   }
 }

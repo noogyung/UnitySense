@@ -1,35 +1,21 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import { normalizePathKey } from '../../../shader-lsp/src/vfs/virtualPathResolver.ts';
 import { isUnityEditorRunning } from '../editor/unityEditorIntegration.ts';
+import {
+  buildMetaContent,
+  collectMissingMetaTargetPaths,
+  collectParentDirectoryMetaPaths,
+  findOrphanMetaPaths,
+  generateUnityGuid,
+  isEligibleUnityPath,
+  SAFE_CREATE_META_EXTENSIONS,
+} from './unityMetaGenerator.ts';
 
 export interface MetaFileSyncOptions {
   projectRoot: string;
 }
-
-const SAFE_CREATE_META_EXTENSIONS = new Set([
-  '.cs',
-  '.shader',
-  '.urtshader',
-  '.hlsl',
-  '.hlsli',
-  '.cginc',
-  '.cg',
-  '.compute',
-  '.hlslinc',
-  '.raytrace',
-  '.fx',
-  '.fxh',
-  '.asmdef',
-  '.asmref',
-  '.uxml',
-  '.uss',
-  '.txt',
-  '.json',
-  '.md',
-]);
 
 export class MetaFileSyncManager implements vscode.Disposable {
   private readonly projectRoot: string;
@@ -75,39 +61,7 @@ export class MetaFileSyncManager implements vscode.Disposable {
   }
 
   public isEligibleUnityPath(targetPath: string): boolean {
-    const resolved = path.resolve(targetPath);
-    const rel = path.relative(this.projectRoot, resolved);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-      return false;
-    }
-
-    const segments = rel.split(/[\\/]/).filter(Boolean);
-    if (segments.length < 2) {
-      // Root folders like "Assets" or "Packages" themselves don't carry a peer .meta file.
-      return false;
-    }
-
-    const top = segments[0].toLowerCase();
-    if (top !== 'assets' && top !== 'packages') {
-      return false;
-    }
-    if (top === 'packages' && segments.length < 3) {
-      // Packages/manifest.json and Packages/packages-lock.json do not have .meta files
-      return false;
-    }
-
-    for (const seg of segments) {
-      if (seg.startsWith('.') || seg.endsWith('~') || seg.endsWith('.tmp')) {
-        return false;
-      }
-    }
-
-    const leaf = segments[segments.length - 1].toLowerCase();
-    if (leaf.endsWith('.meta')) {
-      return false;
-    }
-
-    return true;
+    return isEligibleUnityPath(this.projectRoot, targetPath);
   }
 
   public handleWillRenameFiles(event: vscode.FileWillRenameEvent): void {
@@ -185,71 +139,13 @@ export class MetaFileSyncManager implements vscode.Disposable {
   }
 
   private async ensureParentDirectoryMetas(assetPath: string): Promise<string[]> {
-    const ancestors: string[] = [];
-    let current = path.dirname(path.resolve(assetPath));
-    while (this.isEligibleUnityPath(current)) {
-      ancestors.push(current);
-      const next = path.dirname(current);
-      if (next === current) break;
-      current = next;
-    }
-    ancestors.reverse();
-    const uris = ancestors.map((dir) => vscode.Uri.file(dir));
-    return this.createMetaFilesInternal(uris);
+    const ancestors = collectParentDirectoryMetaPaths(assetPath, this.projectRoot);
+    return this.createMetaFilesInternal(ancestors.map((dir) => vscode.Uri.file(dir)));
   }
 
   private async createMissingMetaRecursively(entryPath: string): Promise<string[]> {
-    const targets: vscode.Uri[] = [vscode.Uri.file(entryPath)];
-    try {
-      const stat = fs.statSync(entryPath);
-      if (stat.isDirectory()) {
-        const visitedRealDirs = new Set<string>();
-        const stack = [entryPath];
-        while (stack.length > 0) {
-          const dir = stack.pop()!;
-          let realDir: string;
-          try {
-            realDir = fs.realpathSync(dir);
-          } catch {
-            continue;
-          }
-          const dirKey = process.platform === 'win32' ? realDir.toLowerCase() : realDir;
-          if (visitedRealDirs.has(dirKey)) continue;
-          visitedRealDirs.add(dirKey);
-
-          let entries: fs.Dirent[];
-          try {
-            entries = fs.readdirSync(dir, { withFileTypes: true });
-          } catch {
-            continue;
-          }
-          for (const child of entries) {
-            if (child.name.startsWith('.') || child.name.endsWith('.meta')) continue;
-            const full = path.join(dir, child.name);
-            if (!this.isEligibleUnityPath(full)) continue;
-            if (child.isDirectory()) {
-              targets.push(vscode.Uri.file(full));
-              stack.push(full);
-            } else if (child.isSymbolicLink()) {
-              try {
-                const childStat = fs.statSync(full);
-                targets.push(vscode.Uri.file(full));
-                if (childStat.isDirectory()) {
-                  stack.push(full);
-                }
-              } catch {
-                // Ignore broken symlinks
-              }
-            } else {
-              targets.push(vscode.Uri.file(full));
-            }
-          }
-        }
-      }
-    } catch {
-      // Ignore missing entry
-    }
-    return this.createMetaFilesInternal(targets);
+    const targets = collectMissingMetaTargetPaths(entryPath, this.projectRoot);
+    return this.createMetaFilesInternal(targets.map((target) => vscode.Uri.file(target)));
   }
 
   public handleWillDeleteFiles(event: vscode.FileWillDeleteEvent): void {
@@ -338,64 +234,27 @@ export class MetaFileSyncManager implements vscode.Disposable {
 
   public async cleanOrphanMetaFiles(): Promise<string[]> {
     const removed: string[] = [];
-    const scanDirs = [path.join(this.projectRoot, 'Assets'), path.join(this.projectRoot, 'Packages')];
+    const orphans = findOrphanMetaPaths(this.projectRoot);
+    const wsFs = (
+      vscode.workspace as unknown as {
+        fs?: { delete?: (uri: vscode.Uri, opts?: { useTrash?: boolean }) => Promise<void> };
+      }
+    ).fs;
 
-    for (const rootDir of scanDirs) {
-      if (!fs.existsSync(rootDir)) continue;
-      const stack = [rootDir];
-      while (stack.length > 0) {
-        const dir = stack.pop();
-        if (!dir) continue;
-        let entries: fs.Dirent[];
-        try {
-          entries = fs.readdirSync(dir, { withFileTypes: true });
-        } catch {
-          continue;
+    for (const full of orphans) {
+      try {
+        if (typeof wsFs?.delete === 'function') {
+          await wsFs.delete(vscode.Uri.file(full), { useTrash: true });
+        } else {
+          await fs.promises.unlink(full);
         }
-        for (const entry of entries) {
-          if (entry.name.startsWith('.')) continue;
-          const full = path.join(dir, entry.name);
-          if (entry.isDirectory()) {
-            stack.push(full);
-          } else if ((entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith('.meta')) {
-            if (entry.isSymbolicLink()) {
-              try {
-                if (fs.statSync(full).isDirectory()) continue;
-              } catch {
-                // Broken symlink to .meta still counts as file-like orphan candidate
-              }
-            }
-            const peerPath = full.slice(0, -'.meta'.length);
-            let peerExists = false;
-            try {
-              fs.lstatSync(peerPath);
-              peerExists = true;
-            } catch {
-              peerExists = false;
-            }
-            if (this.isEligibleUnityPath(peerPath) && !peerExists) {
-              try {
-                const wsFs = (
-                  vscode.workspace as unknown as {
-                    fs?: { delete?: (uri: vscode.Uri, opts?: { useTrash?: boolean }) => Promise<void> };
-                  }
-                ).fs;
-                if (typeof wsFs?.delete === 'function') {
-                  await wsFs.delete(vscode.Uri.file(full), { useTrash: true });
-                } else {
-                  await fs.promises.unlink(full);
-                }
-                removed.push(full);
-              } catch {
-                try {
-                  await fs.promises.unlink(full);
-                  removed.push(full);
-                } catch {
-                  // Ignore unlink errors
-                }
-              }
-            }
-          }
+        removed.push(full);
+      } catch {
+        try {
+          await fs.promises.unlink(full);
+          removed.push(full);
+        } catch {
+          // Ignore unlink errors
         }
       }
     }
@@ -404,122 +263,11 @@ export class MetaFileSyncManager implements vscode.Disposable {
   }
 
   public static generateUnityGuid(): string {
-    return crypto.randomUUID().replace(/-/g, '').toLowerCase();
+    return generateUnityGuid();
   }
 
   public static buildMetaContent(assetPath: string, guid: string, isDirectory: boolean): string {
-    if (isDirectory) {
-      return [
-        'fileFormatVersion: 2',
-        `guid: ${guid}`,
-        'folderAsset: yes',
-        'DefaultImporter:',
-        '  externalObjects: {}',
-        '  userData: ',
-        '  assetBundleName: ',
-        '  assetBundleVariant: ',
-        '',
-      ].join('\n');
-    }
-
-    const ext = path.extname(assetPath).toLowerCase();
-    if (ext === '.cs') {
-      return [
-        'fileFormatVersion: 2',
-        `guid: ${guid}`,
-        'MonoImporter:',
-        '  externalObjects: {}',
-        '  serializedVersion: 2',
-        '  defaultReferences: []',
-        '  executionOrder: 0',
-        '  icon: {instanceID: 0}',
-        '  userData: ',
-        '  assetBundleName: ',
-        '  assetBundleVariant: ',
-        '',
-      ].join('\n');
-    }
-
-    if (ext === '.shader' || ext === '.compute') {
-      return [
-        'fileFormatVersion: 2',
-        `guid: ${guid}`,
-        'ShaderImporter:',
-        '  externalObjects: {}',
-        '  defaultTextures: []',
-        '  nonModifiableTextures: []',
-        '  userData: ',
-        '  assetBundleName: ',
-        '  assetBundleVariant: ',
-        '',
-      ].join('\n');
-    }
-
-    if (ext === '.asmdef') {
-      return [
-        'fileFormatVersion: 2',
-        `guid: ${guid}`,
-        'AssemblyDefinitionImporter:',
-        '  externalObjects: {}',
-        '  userData: ',
-        '  assetBundleName: ',
-        '  assetBundleVariant: ',
-        '',
-      ].join('\n');
-    }
-
-    if (ext === '.asmref') {
-      return [
-        'fileFormatVersion: 2',
-        `guid: ${guid}`,
-        'AssemblyDefinitionReferenceImporter:',
-        '  externalObjects: {}',
-        '  userData: ',
-        '  assetBundleName: ',
-        '  assetBundleVariant: ',
-        '',
-      ].join('\n');
-    }
-
-    if (ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.tga' || ext === '.psd') {
-      return [
-        'fileFormatVersion: 2',
-        `guid: ${guid}`,
-        'TextureImporter:',
-        '  fileIDToRecycleName: {}',
-        '  externalObjects: {}',
-        '  serializedVersion: 13',
-        '  userData: ',
-        '  assetBundleName: ',
-        '  assetBundleVariant: ',
-        '',
-      ].join('\n');
-    }
-
-    if (ext === '.wav' || ext === '.mp3' || ext === '.ogg') {
-      return [
-        'fileFormatVersion: 2',
-        `guid: ${guid}`,
-        'AudioImporter:',
-        '  externalObjects: {}',
-        '  serializedVersion: 4',
-        '  userData: ',
-        '  assetBundleName: ',
-        '  assetBundleVariant: ',
-        '',
-      ].join('\n');
-    }
-
-    return [
-      'fileFormatVersion: 2',
-      `guid: ${guid}`,
-      'DefaultImporter:',
-      '  externalObjects: {}',
-      '  userData: ',
-      '  assetBundleName: ',
-      '  assetBundleVariant: ',
-      '',
-    ].join('\n');
+    return buildMetaContent(assetPath, guid, isDirectory);
   }
 
   public dispose(): void {

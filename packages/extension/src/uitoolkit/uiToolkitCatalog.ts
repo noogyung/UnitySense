@@ -1,0 +1,343 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { UiToolkitElementRef } from '../completion/unityStringCompletionProvider.ts';
+
+export interface UssPropertyMeta {
+  name: string;
+  description: string;
+}
+
+export const UNITY_USS_PROPERTIES: readonly UssPropertyMeta[] = [
+  // Unity-specific -unity-* USS properties
+  { name: '-unity-font', description: 'UI 요소 텍스트에 사용할 Font 에셋입니다.' },
+  { name: '-unity-font-definition', description: 'TextMeshPro / PanelTextSettings FontAsset을 지정합니다.' },
+  { name: '-unity-font-style', description: '글꼴 스타일 (normal | bold | italic | bold-and-italic)입니다.' },
+  { name: '-unity-text-align', description: '텍스트 정렬 (upper-left | middle-center | lower-right 등)입니다.' },
+  { name: '-unity-slice-left', description: '9-슬라이스 왼쪽 여백(px)입니다.' },
+  { name: '-unity-slice-top', description: '9-슬라이스 위쪽 여백(px)입니다.' },
+  { name: '-unity-slice-right', description: '9-슬라이스 오른쪽 여백(px)입니다.' },
+  { name: '-unity-slice-bottom', description: '9-슬라이스 아래쪽 여백(px)입니다.' },
+  { name: '-unity-slice-scale', description: '9-슬라이스 스케일 배율입니다.' },
+  { name: '-unity-background-scale-mode', description: '배경 이미지 크기 조절 모드 (stretch-to-fill | scale-and-crop | scale-to-fit)입니다.' },
+  { name: '-unity-background-image-tint-color', description: '배경 이미지 틴트 색상입니다.' },
+  { name: '-unity-overflow-clip-box', description: '클리핑 영역 기준 (padding-box | content-box)입니다.' },
+  { name: '-unity-paragraph-spacing', description: '단락 간 간격(px)입니다.' },
+  { name: '-unity-text-outline-width', description: '텍스트 외곽선 두께(px)입니다.' },
+  { name: '-unity-text-outline-color', description: '텍스트 외곽선 색상입니다.' },
+
+  // Unity 6 UI Toolkit core Flexbox, layout, spacing, border, typography, and transition properties
+  { name: 'flex-direction', description: '주축 배치 방향 (row | row-reverse | column | column-reverse)입니다.' },
+  { name: 'flex-grow', description: '남은 여유 공간을 차지하는 확장 비율입니다.' },
+  { name: 'flex-shrink', description: '공간 부족 시 축소되는 비율입니다.' },
+  { name: 'flex-wrap', description: '자식 요소의 줄 바꿈 여부 (nowrap | wrap | wrap-reverse)입니다.' },
+  { name: 'flex-basis', description: '주축 방향의 기본 크기 (auto | px | %)입니다.' },
+  { name: 'align-items', description: '교차축 기준 자식 요소 정렬 (auto | flex-start | center | flex-end | stretch)입니다.' },
+  { name: 'align-self', description: '개별 요소의 교차축 정렬을 재정의합니다 (auto | flex-start | center | flex-end | stretch).' },
+  { name: 'align-content', description: '여러 줄 교차축 정렬 방식 (flex-start | center | flex-end | stretch | auto)입니다.' },
+  { name: 'justify-content', description: '주축 기준 자식 요소 정렬 (flex-start | center | flex-end | space-between | space-around | space-evenly)입니다.' },
+  { name: 'width', description: '요소의 너비 (auto | px | %)입니다.' },
+  { name: 'height', description: '요소의 높이 (auto | px | %)입니다.' },
+  { name: 'min-width', description: '요소의 최소 너비입니다.' },
+  { name: 'min-height', description: '요소의 최소 높이입니다.' },
+  { name: 'max-width', description: '요소의 최대 너비입니다.' },
+  { name: 'max-height', description: '요소의 최대 높이입니다.' },
+  { name: 'margin', description: '요소 바깥쪽 여백 단축 속성 (상 우 하 좌)입니다.' },
+  { name: 'padding', description: '요소 안쪽 여백 단축 속성 (상 우 하 좌)입니다.' },
+  { name: 'position', description: '위치 배치 방식 (relative | absolute)입니다.' },
+  { name: 'left', description: '왼쪽 기준 오프셋 위치입니다.' },
+  { name: 'top', description: '위쪽 기준 오프셋 위치입니다.' },
+  { name: 'right', description: '오른쪽 기준 오프셋 위치입니다.' },
+  { name: 'bottom', description: '아래쪽 기준 오프셋 위치입니다.' },
+  { name: 'background-color', description: '요소 배경 색상입니다.' },
+  { name: 'background-image', description: '요소 배경 이미지 (url(...) 또는 resource(...))입니다.' },
+  { name: 'border-radius', description: '테두리 모서리 둥글기 단축 속성입니다.' },
+  { name: 'border-width', description: '테두리 두께 단축 속성입니다.' },
+  { name: 'border-color', description: '테두리 색상 단축 속성입니다.' },
+  { name: 'color', description: '텍스트 및 전경 색상입니다.' },
+  { name: 'font-size', description: '텍스트 글꼴 크기(px)입니다.' },
+  { name: 'opacity', description: '요소 불투명도 (0 ~ 1)입니다.' },
+  { name: 'display', description: '레이아웃 표시 여부 (flex | none)입니다.' },
+  { name: 'visibility', description: '요소 가시성 (visible | hidden)입니다.' },
+  { name: 'overflow', description: '영역을 넘치는 콘텐츠 처리 (visible | hidden)입니다.' },
+  { name: 'translate', description: '2D 이동 변환 (<length> <length>)입니다.' },
+  { name: 'scale', description: '2D 스케일 변환 (<number> [<number>])입니다.' },
+  { name: 'rotate', description: '2D 회전 변환 (<angle>)입니다.' },
+  { name: 'transition-property', description: '애니메이션 트랜지션을 적용할 USS 속성 목록입니다.' },
+  { name: 'transition-duration', description: '트랜지션 지속 시간 (예: 0.2s, 200ms)입니다.' },
+];
+
+export const UNITY_USS_PSEUDO_STATES: readonly string[] = [
+  'hover',
+  'active',
+  'inactive',
+  'focus',
+  'selected',
+  'disabled',
+  'enabled',
+  'checked',
+  'root',
+];
+
+export function isExistingFile(filePath: string): boolean {
+  try {
+    return fs.existsSync(filePath) && fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function isExistingDirectory(dirPath: string): boolean {
+  try {
+    return fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function walkUiToolkitFiles(dir: string, out: string[] = []): string[] {
+  if (!fs.existsSync(dir)) return out;
+  const stack = [path.resolve(dir)];
+  const visitedRealDirs = new Set<string>();
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+    let realCurrent: string;
+    try {
+      realCurrent = fs.realpathSync(current);
+    } catch {
+      continue;
+    }
+    const dirKey = process.platform === 'win32' ? realCurrent.toLowerCase() : realCurrent;
+    if (visitedRealDirs.has(dirKey)) continue;
+    visitedRealDirs.add(dirKey);
+
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isSymbolicLink()) {
+        try {
+          const st = fs.statSync(full);
+          if (st.isDirectory()) {
+            stack.push(full);
+          } else if (st.isFile() && /\.(?:uxml|uss)$/i.test(entry.name)) {
+            out.push(full);
+          }
+        } catch {
+          // Ignore broken symlinks
+        }
+      } else if (entry.isFile() && /\.(?:uxml|uss)$/i.test(entry.name)) {
+        out.push(full);
+      }
+    }
+  }
+  return out;
+}
+
+export function maskBlockCommentsPreservingNewlines(source: string): string {
+  return source.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, (block) =>
+    block.replace(/[^\n]/g, ' '),
+  );
+}
+
+export function isInsideUnclosedBlockComment(source: string): boolean {
+  const lastOpen = source.lastIndexOf('/*');
+  if (lastOpen < 0) return false;
+  const lastClose = source.lastIndexOf('*/', source.length);
+  return lastClose < lastOpen;
+}
+
+export function computeUssBraceDepth(textBefore: string): number {
+  const cleanedBefore = maskBlockCommentsPreservingNewlines(textBefore).replace(
+    /@(?:import|charset|namespace)\b[^;\n]*(?:;|$)/gi,
+    '',
+  );
+  let braceDepth = 0;
+  for (const ch of cleanedBefore) {
+    if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+  }
+  return braceDepth;
+}
+
+export function collectUiToolkitElements(projectRoot: string): UiToolkitElementRef[] {
+  const files = [
+    ...walkUiToolkitFiles(path.join(projectRoot, 'Assets')),
+    ...walkUiToolkitFiles(path.join(projectRoot, 'Packages')),
+    ...walkUiToolkitFiles(path.join(projectRoot, 'Library', 'PackageCache')),
+  ];
+  const results: UiToolkitElementRef[] = [];
+
+  for (const filePath of files) {
+    let text: string;
+    try {
+      text = fs.readFileSync(filePath, 'utf8');
+    } catch {
+      continue;
+    }
+    const lower = filePath.toLowerCase();
+
+    if (lower.endsWith('.uxml')) {
+      const lines = text.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const nameRe = /\bname\s*=\s*"([^"]+)"/g;
+        let m: RegExpExecArray | null;
+        while ((m = nameRe.exec(line)) !== null) {
+          if (m[1]) results.push({ name: m[1], assetPath: filePath, line: i });
+        }
+        const classRe = /\bclass\s*=\s*"([^"]+)"/g;
+        while ((m = classRe.exec(line)) !== null) {
+          for (const cls of m[1].split(/\s+/)) {
+            if (cls) results.push({ className: cls, assetPath: filePath, line: i });
+          }
+        }
+      }
+    } else if (lower.endsWith('.uss')) {
+      const lines = maskBlockCommentsPreservingNewlines(text).split(/\r?\n/);
+      let depth = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const cleaned = lines[i];
+        const strippedAtImport = cleaned.replace(/@(?:import|charset|namespace)\b[^;\n]*(?:;|$)/gi, '');
+        if (depth === 0) {
+          const selPart = strippedAtImport.split('{')[0];
+          const classSelRe = /\.([A-Za-z_][A-Za-z0-9_-]*)/g;
+          let m: RegExpExecArray | null;
+          while ((m = classSelRe.exec(selPart)) !== null) {
+            results.push({ className: m[1], assetPath: filePath, line: i });
+          }
+          const idSelRe = /#([A-Za-z_][A-Za-z0-9_-]*)/g;
+          while ((m = idSelRe.exec(selPart)) !== null) {
+            results.push({ name: m[1], assetPath: filePath, line: i });
+          }
+        }
+        for (const ch of strippedAtImport) {
+          if (ch === '{') depth++;
+          else if (ch === '}') depth = Math.max(0, depth - 1);
+        }
+      }
+    }
+  }
+
+  return results;
+}
+
+export function rankUiToolkitElements(
+  elements: readonly UiToolkitElementRef[],
+  docDir: string,
+): UiToolkitElementRef[] {
+  const rank = (el: UiToolkitElementRef): number => {
+    const sameDir = path.dirname(el.assetPath).toLowerCase() === docDir;
+    const isUxml = el.assetPath.toLowerCase().endsWith('.uxml');
+    if (sameDir && isUxml) return 0;
+    if (sameDir) return 1;
+    if (isUxml) return 2;
+    return 3;
+  };
+  return [...elements].sort((a, b) => rank(a) - rank(b));
+}
+
+export function extractTokenAtPosition(attrValue: string, rawOffset: number): string {
+  if (!attrValue) return '';
+  const offset = Math.max(0, Math.min(attrValue.length, rawOffset));
+  let left = offset;
+  while (left > 0 && !/\s/.test(attrValue[left - 1])) {
+    left--;
+  }
+  let right = offset;
+  while (right < attrValue.length && !/\s/.test(attrValue[right])) {
+    right++;
+  }
+  return attrValue.slice(left, right);
+}
+
+export function findUssSelectorHit(
+  elements: readonly UiToolkitElementRef[],
+  predicate: (el: UiToolkitElementRef) => boolean,
+  currentDocPath: string,
+): UiToolkitElementRef | undefined {
+  const matches = elements.filter(
+    (el) =>
+      predicate(el) &&
+      el.assetPath.toLowerCase().endsWith('.uss') &&
+      isExistingFile(el.assetPath),
+  );
+  if (matches.length === 0) return undefined;
+  const docDir = path.dirname(path.resolve(currentDocPath));
+  return (
+    matches.find((el) => path.dirname(path.resolve(el.assetPath)) === docDir) ?? matches[0]
+  );
+}
+
+export function resolveUxmlSrcPath(
+  projectRoot: string,
+  rawSrc: string,
+  currentDocPath: string,
+): string | undefined {
+  let cleaned = rawSrc.trim().replace(/[?#].*$/, '');
+  if (!cleaned) return undefined;
+
+  cleaned = cleaned.replace(/^project:\/\/database\/?/i, '');
+  try {
+    cleaned = decodeURIComponent(cleaned);
+  } catch {
+    // Keep raw path if percent-encoding is malformed
+  }
+  cleaned = cleaned.replace(/\\/g, '/');
+  if (!cleaned) return undefined;
+
+  const docDir = path.dirname(path.resolve(currentDocPath));
+  const withoutLeadingSlash = cleaned.replace(/^\/+/, '');
+  const candidates: string[] = [];
+
+  if (!cleaned.startsWith('/')) {
+    candidates.push(path.resolve(docDir, cleaned));
+  }
+  if (withoutLeadingSlash) {
+    candidates.push(path.resolve(projectRoot, withoutLeadingSlash));
+    if (!/^Assets\//i.test(withoutLeadingSlash) && !/^Packages\//i.test(withoutLeadingSlash)) {
+      candidates.push(path.resolve(projectRoot, 'Assets', withoutLeadingSlash));
+    }
+  }
+
+  const pkgMatch = /^Packages\/([^/]+)\/(.+)$/i.exec(withoutLeadingSlash);
+  if (pkgMatch) {
+    const pkgName = pkgMatch[1];
+    const rest = pkgMatch[2];
+    const cacheRoot = path.join(projectRoot, 'Library', 'PackageCache');
+    if (isExistingDirectory(cacheRoot)) {
+      try {
+        const entries = fs.readdirSync(cacheRoot, { withFileTypes: true });
+        const matchingDirs = entries
+          .filter((entry) => {
+            const entryDir = path.join(cacheRoot, entry.name);
+            const isDir = entry.isDirectory() || (entry.isSymbolicLink() && isExistingDirectory(entryDir));
+            return isDir && (entry.name === pkgName || entry.name.startsWith(`${pkgName}@`));
+          })
+          .map((entry) => entry.name)
+          .sort()
+          .reverse();
+        for (const dirName of matchingDirs) {
+          candidates.push(path.resolve(cacheRoot, dirName, rest));
+        }
+      } catch {
+        // Ignore unreadable PackageCache
+      }
+    }
+  }
+
+  for (const candidate of candidates) {
+    if (isExistingFile(candidate)) {
+      return candidate;
+    }
+  }
+
+  return undefined;
+}
