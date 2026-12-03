@@ -1,0 +1,7 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" editor-extension-mode="False">
+    <Style src="TestHud.uss" />
+    <ui:VisualElement name="hud-root" class="hud-container">
+        <ui:Label name="lbl-title" text="UnitySense Feature Test" class="hud-title" />
+        <ui:Button name="btn-start" text="Start Test" class="primary-button" />
+    </ui:VisualElement>
+</ui:UXML>

@@ -1,0 +1,19 @@
+.hud-container {
+    display: flex;
+    flex-direction: column;
+    padding: 16px;
+}
+
+.hud-title {
+    font-size: 18px;
+    color: #ffffff;
+}
+
+.primary-button {
+    margin-top: 8px;
+    background-color: #3b82f6;
+}
+
+#btn-start:hover {
+    background-color: #2563eb;
+}

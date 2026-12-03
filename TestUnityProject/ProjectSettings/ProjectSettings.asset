@@ -1,0 +1,12 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!129 &1
+PlayerSettings:
+  m_ObjectHideFlags: 0
+  serializedVersion: 26
+  productName: TestUnityProject
+  companyName: UnitySense
+  scriptingDefineSymbols:
+    1: TEST_ACTIVE_DEFINE;UNITY_TEST_FEATURE
+    4: TEST_ACTIVE_DEFINE;UNITY_TEST_FEATURE
+    7: TEST_ACTIVE_DEFINE;UNITY_TEST_FEATURE
