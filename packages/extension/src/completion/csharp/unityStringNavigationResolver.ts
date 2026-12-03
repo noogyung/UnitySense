@@ -28,6 +28,34 @@ export interface ResolveUnityStringNavigationParams {
   preferUnityEditor: boolean;
 }
 
+function findLineInProjectSettingsAsset(
+  projectRoot: string,
+  relAssetPath: string,
+  patterns: readonly RegExp[],
+): PureUnityStringNavigationResult | undefined {
+  const fullPath = path.join(projectRoot, relAssetPath);
+  if (!fs.existsSync(fullPath)) return undefined;
+  try {
+    const lines = fs.readFileSync(fullPath, 'utf8').split(/\r?\n/);
+    for (const pat of patterns) {
+      for (let i = 0; i < lines.length; i++) {
+        if (pat.test(lines[i])) {
+          return {
+            kind: 'location',
+            location: { filePath: fullPath, line: i, col: 0, length: 0 },
+          };
+        }
+      }
+    }
+    return {
+      kind: 'location',
+      location: { filePath: fullPath, line: 0, col: 0, length: 0 },
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export function resolveUnityStringNavigationPure(
   params: ResolveUnityStringNavigationParams,
 ): PureUnityStringNavigationResult | undefined {
@@ -161,7 +189,7 @@ export function resolveUnityStringNavigationPure(
         if (withoutExt === normalizedRes || afterRes === normalizedRes) {
           if (
             preferUnityEditor &&
-            /\.(?:prefab|unity|controller|asset|mat|anim|overridecontroller)$/i.test(f) &&
+            /\.(?:prefab|unity|controller|asset|mat|anim|overridecontroller|png|jpg|jpeg|tga|psd|fbx|obj|wav|mp3|ogg|mixer|ttf|otf|spriteatlas|rendertexture|physicmaterial|physicsmaterial2d)$/i.test(f) &&
             isUnityEditorRunning(projectRoot)
           ) {
             return { kind: 'unity', targetPath: f, label: path.basename(f) };
@@ -247,6 +275,31 @@ export function resolveUnityStringNavigationPure(
       findShaderPropertyInProject(projectRoot, target) ??
       findAnimatorControllerTarget(projectRoot, params.getCache(), target, false, preferUnityEditor)
     );
+  }
+
+  // 9. Tag / Layer / SortingLayer / Legacy Input
+  if (
+    /(?:CompareTag|FindGameObjectWithTag|FindGameObjectsWithTag|FindWithTag)\s*\(\s*$/.test(windowLines) ||
+    /\.tag\s*(?:==|!=|=)\s*$/.test(windowLines)
+  ) {
+    return findLineInProjectSettingsAsset(projectRoot, path.join('ProjectSettings', 'TagManager.asset'), [
+      new RegExp(`^\\s*-\\s*${escapeRegex(target)}\\s*$`),
+      /^\s*tags\s*:/,
+    ]);
+  }
+
+  if (/(?:LayerMask\.(?:NameToLayer|GetMask)|SortingLayer\.NameToID)\s*\(\s*$/.test(windowLines)) {
+    return findLineInProjectSettingsAsset(projectRoot, path.join('ProjectSettings', 'TagManager.asset'), [
+      new RegExp(`^\\s*-\\s*${escapeRegex(target)}\\s*$`),
+      new RegExp(`^\\s*(?:-\\s*)?name:\\s*${escapeRegex(target)}\\s*$`),
+      /^\s*layers\s*:/,
+    ]);
+  }
+
+  if (/Input\.(?:GetAxis|GetAxisRaw|GetButton|GetButtonDown|GetButtonUp)\s*\(\s*$/.test(windowLines)) {
+    return findLineInProjectSettingsAsset(projectRoot, path.join('ProjectSettings', 'InputManager.asset'), [
+      new RegExp(`^\\s*m_Name:\\s*${escapeRegex(target)}\\s*$`),
+    ]);
   }
 
   return undefined;

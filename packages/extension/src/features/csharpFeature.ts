@@ -5,6 +5,7 @@ import {
   registerCSharpGoToDefinitionCommand,
   UnityCSharpDefinitionProvider,
 } from '../completion/unityCSharpDefinitionProvider.ts';
+import { UnityCSharpPreprocessorCompletionProvider } from '../completion/unityCSharpPreprocessorCompletionProvider.ts';
 import {
   registerGenerateEventFunctionsCommand,
   UnityEventCompletionProvider,
@@ -147,6 +148,7 @@ export function registerCSharpFeature(options: {
     getCache: () => settingsWatcher.getCache(),
     getUiToolkitElements,
   });
+  const preprocessorCompletionProvider = new UnityCSharpPreprocessorCompletionProvider(projectRoot);
 
   disposables.push(
     csharpDiagnosticCollection,
@@ -262,6 +264,16 @@ export function registerCSharpFeature(options: {
       CSHARP_SELECTOR,
       eventCompletionProvider,
       ' ',
+    ),
+    vscode.languages.registerCompletionItemProvider(
+      CSHARP_SELECTOR,
+      preprocessorCompletionProvider,
+      '_',
+      ' ',
+      '!',
+      '&',
+      '|',
+      '(',
     ),
     vscode.languages.registerCodeActionsProvider(
       CSHARP_SELECTOR,

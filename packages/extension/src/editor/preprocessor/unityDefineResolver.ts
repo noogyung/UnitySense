@@ -138,6 +138,7 @@ export function collectCSharpProjectDefines(projectRoot: string, filePath?: stri
     const psPath = path.join(projectRoot, 'ProjectSettings', 'ProjectSettings.asset');
     const psContent = readTextSafe(psPath);
     if (psContent) {
+      defines.add('UNITY_EDITOR');
       parseProjectSettingsDefines(psContent, defines);
     }
   }

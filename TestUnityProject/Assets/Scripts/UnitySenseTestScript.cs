@@ -108,13 +108,13 @@ namespace TestUnity.Gameplay
             yield return null;
         }
 
-        [BurstCompile]
-        public static void BurstJobSample(int value)
-        {
-            // UB2003: BurstCompile 메서드 내 문자열 보간 경고
-            string msg = $"Value: {value}";
-            Debug.Log(msg);
-        }
+        // [BurstCompile]
+        // public static void BurstJobSample(int value)
+        // {
+        //     // UB2003: BurstCompile 메서드 내 문자열 보간 경고
+        //     // string msg = $"Value: {value}";
+        //     Debug.Log(msg);
+        // }
     }
 
 #if UNITY_EDITOR

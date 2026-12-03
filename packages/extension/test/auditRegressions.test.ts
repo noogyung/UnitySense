@@ -7,8 +7,14 @@ import { IncludeDependencyGraph } from '../../unity-core/src/shader/indexer/hlsl
 import { ShaderCompletionProvider } from '../../unity-core/src/shader/providers/completionProvider.ts';
 import { UnityVirtualPathResolver } from '../../unity-core/src/vfs/virtualPathResolver.ts';
 import { loadUnityApiDatabase } from '../src/completion/events/unityEventCatalog.ts';
-import type { UnityProjectContext } from '../src/contracts/index.ts';
-import { sanitizeCssColor } from '../src/git/gitBlameConfig.ts';
+import {
+  registerCSharpGoToDefinitionCommand,
+  UnityCSharpDefinitionProvider,
+} from '../src/completion/unityCSharpDefinitionProvider.ts';
+import { UnityCSharpPreprocessorCompletionProvider } from '../src/completion/unityCSharpPreprocessorCompletionProvider.ts';
+import type { ProjectSettingsCache, UnityProjectContext } from '../src/contracts/index.ts';
+import { GitBlameConfigReader, sanitizeCssColor } from '../src/git/gitBlameConfig.ts';
+import { GitBlameDecorationRenderer } from '../src/git/gitBlameDecorations.ts';
 import {
   invalidateShaderNameCache,
   resolveShaderDefinitionByName,
@@ -173,5 +179,150 @@ describe('Master Forensic Audit Regressions', () => {
     );
     expect(stringRule?.scope).toContain('string.quoted.double.hlsl');
     expect(escapeRule?.scope).toContain('constant.character.escape.hlsl');
+  });
+
+  it('resolves CompareTag/NameToLayer/GetAxis F12 to ProjectSettings assets and blocks string.cs jump on arbitrary strings', async () => {
+    const root = makeTempDir('ub-str-f12-');
+    fs.mkdirSync(path.join(root, 'ProjectSettings'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'Assets', 'Scripts'), { recursive: true });
+    const tagPath = path.join(root, 'ProjectSettings', 'TagManager.asset');
+    const inputPath = path.join(root, 'ProjectSettings', 'InputManager.asset');
+    fs.writeFileSync(
+      tagPath,
+      ['tags:', '  - Enemy', 'layers:', '  - Default', '  - Interactable'].join('\n'),
+      'utf8',
+    );
+    fs.writeFileSync(inputPath, ['m_Axes:', '  - serializedVersion: 3', '    m_Name: Horizontal'].join('\n'), 'utf8');
+
+    const csPath = path.join(root, 'Assets', 'Scripts', 'NavTest.cs');
+    const code = [
+      'class NavTest {',
+      '  void Start() {',
+      '    gameObject.CompareTag("Enemy");',
+      '    LayerMask.NameToLayer("Interactable");',
+      '    Input.GetAxis("Horizontal");',
+      '    string s = "arbitrary text";',
+      '  }',
+      '}',
+    ].join('\n');
+    fs.writeFileSync(csPath, code, 'utf8');
+
+    const emptyCache: ProjectSettingsCache = {
+      schemaVersion: 1,
+      updatedAt: new Date().toISOString(),
+      tags: ['Enemy'],
+      layers: [
+        { index: 0, name: 'Default' },
+        { index: 7, name: 'Interactable' },
+      ],
+      sortingLayers: [],
+      inputAxes: [{ name: 'Horizontal', type: 0 }],
+      buildScenes: [],
+      animatorControllers: [],
+    };
+    const provider = new UnityCSharpDefinitionProvider({
+      projectRoot: root,
+      getCache: () => emptyCache,
+    });
+    const doc = vscode.__mock.createTextDocument(vscode.Uri.file(csPath), code, 'csharp');
+
+    const tagLoc = provider.provideDefinition(doc, new vscode.Position(2, 28)) as vscode.Location;
+    expect(path.resolve(tagLoc.uri.fsPath)).toBe(path.resolve(tagPath));
+    expect(tagLoc.range.start.line).toBe(1);
+
+    const layerLoc = provider.provideDefinition(doc, new vscode.Position(3, 30)) as vscode.Location;
+    expect(path.resolve(layerLoc.uri.fsPath)).toBe(path.resolve(tagPath));
+    expect(layerLoc.range.start.line).toBe(4);
+
+    const inputLoc = provider.provideDefinition(doc, new vscode.Position(4, 22)) as vscode.Location;
+    expect(path.resolve(inputLoc.uri.fsPath)).toBe(path.resolve(inputPath));
+    expect(inputLoc.range.start.line).toBe(2);
+
+    const editor = await vscode.window.showTextDocument(doc);
+    editor.selection = new vscode.Selection(new vscode.Position(5, 20), new vscode.Position(5, 20));
+    let revealCalled = false;
+    const cmdDisp = registerCSharpGoToDefinitionCommand(provider);
+    const origExec = vscode.commands.executeCommand;
+    (vscode.commands as { executeCommand: typeof vscode.commands.executeCommand }).executeCommand = (async (
+      cmd: string,
+      ...args: unknown[]
+    ) => {
+      if (cmd === 'editor.action.revealDefinition') {
+        revealCalled = true;
+      }
+      return origExec.call(vscode.commands, cmd, ...args);
+    }) as typeof vscode.commands.executeCommand;
+    try {
+      await vscode.commands.executeCommand('unitySense.csharpGoToDefinition');
+      expect(revealCalled).toBe(false);
+    } finally {
+      (vscode.commands as { executeCommand: typeof vscode.commands.executeCommand }).executeCommand = origExec;
+      cmdDisp.dispose();
+      provider.dispose();
+    }
+  });
+
+  it('replaces full identifier on #if UNITY_EDI|TOR completion and excludes meta.preprocessor.cs from blue keywords', () => {
+    const root = makeTempDir('ub-preproc-comp-');
+    const csPath = path.join(root, 'Test.cs');
+    const code = '#if UNITY_EDITOR\nint x = 1;\n#endif\n';
+    const doc = vscode.__mock.createTextDocument(vscode.Uri.file(csPath), code, 'csharp');
+    const compProvider = new UnityCSharpPreprocessorCompletionProvider(root);
+    const items = compProvider.provideCompletionItems(doc, new vscode.Position(0, 13));
+    const unityEditorItem = items?.find((i) => i.label === 'UNITY_EDITOR');
+    expect(unityEditorItem).toBeDefined();
+    expect(unityEditorItem?.range).toEqual(new vscode.Range(0, 4, 0, 16));
+
+    const kwRule = RIDER_DARK_TEXTMATE_RULES.find((r) => r.name?.includes('C# & Shader Keywords'));
+    expect(kwRule?.scope).not.toContain('meta.preprocessor.cs');
+  });
+
+  it('omits CSS width and margin on Git Blame gutter decorations when editor.wordWrap is on', async () => {
+    const doc = vscode.__mock.createTextDocument(vscode.Uri.file('D:/Repo/WrapTest.cs'), 'int a = 1;', 'csharp');
+    const captured: Array<{ before?: Record<string, unknown> }> = [];
+    const mockEditor = {
+      document: doc,
+      visibleRanges: [new vscode.Range(0, 0, 0, 10)],
+      setDecorations: (_t: vscode.TextEditorDecorationType, opts: vscode.DecorationOptions[]) => {
+        for (const o of opts) {
+          if (o.renderOptions?.before) {
+            captured.push({ before: o.renderOptions.before as Record<string, unknown> });
+          }
+        }
+      },
+    } as unknown as vscode.TextEditor;
+
+    await vscode.workspace.getConfiguration('editor').update('wordWrap', 'on', true);
+    const renderer = new GitBlameDecorationRenderer(new GitBlameConfigReader());
+    try {
+      const blameMap = new Map([
+        [
+          1,
+          {
+            lineNumber: 1,
+            isGroupStart: true,
+            commit: {
+              sha: '1234567890abcdef1234567890abcdef12345678',
+              shortSha: '12345678',
+              author: 'Noog',
+              authorMail: 'n@example.com',
+              authorTime: 1700000000,
+              authorTz: '+0900',
+              summary: 'init',
+              isUncommitted: false,
+            },
+          },
+        ],
+      ]);
+      renderer.applyGutterDecorations(mockEditor, blameMap);
+      expect(captured.length).toBeGreaterThan(0);
+      for (const entry of captured) {
+        expect(entry.before?.width).toBeUndefined();
+        expect(entry.before?.margin).toBeUndefined();
+      }
+    } finally {
+      await vscode.workspace.getConfiguration('editor').update('wordWrap', 'off', true);
+      renderer.dispose();
+    }
   });
 });

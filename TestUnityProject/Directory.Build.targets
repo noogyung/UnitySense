@@ -1,0 +1,21 @@
+<Project>
+  <!-- Workaround for C# Dev Kit (.lscache) cross-drive path bug (D: project -> C: Unity Editor) -->
+  <PropertyGroup>
+    <_UnityEditorDataSrc>C:\Program Files\Unity\Hub\Editor\6000.5.10f1\Editor\Data\</_UnityEditorDataSrc>
+    <_UnityEditorDataJunction>$(MSBuildThisFileDirectory)Library\UnityEditorData\</_UnityEditorDataJunction>
+  </PropertyGroup>
+
+  <Target Name="_RemapUnityCrossDriveReferences"
+          BeforeTargets="ResolveAssemblyReferences;ResolveAssemblyReferencesDesignTime;CoreCompile"
+          Condition="Exists('$(_UnityEditorDataJunction)')">
+    <ItemGroup>
+      <Reference Condition="'%(Reference.HintPath)' != '' and $([System.String]::Copy('%(Reference.HintPath)').StartsWith('$(_UnityEditorDataSrc)', System.StringComparison.OrdinalIgnoreCase))">
+        <HintPath>$([System.String]::Copy('%(Reference.HintPath)').Replace('$(_UnityEditorDataSrc)', '$(_UnityEditorDataJunction)'))</HintPath>
+      </Reference>
+      <_UnityRemapAnalyzers Include="@(Analyzer)" Condition="$([System.String]::Copy('%(Analyzer.Identity)').StartsWith('$(_UnityEditorDataSrc)', System.StringComparison.OrdinalIgnoreCase))" />
+      <Analyzer Remove="@(_UnityRemapAnalyzers)" />
+      <Analyzer Include="$([System.String]::Copy('%(_UnityRemapAnalyzers.Identity)').Replace('$(_UnityEditorDataSrc)', '$(_UnityEditorDataJunction)'))"
+                Condition="'@(_UnityRemapAnalyzers)' != ''" />
+    </ItemGroup>
+  </Target>
+</Project>

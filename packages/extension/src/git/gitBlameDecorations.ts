@@ -38,8 +38,6 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
       before: {
         fontStyle: 'normal',
         fontWeight: 'normal',
-        width: '1ch',
-        margin: '0 12px 0 0',
         textDecoration: 'none; overflow: clip; white-space: pre; box-sizing: border-box;',
       },
     });
@@ -84,6 +82,11 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
     const nowMs = Date.now();
     const columnDecorations: vscode.DecorationOptions[] = [];
     const stripDecorations: vscode.DecorationOptions[] = [];
+
+    const wordWrap = vscode.workspace
+      .getConfiguration('editor', editor.document.uri)
+      .get<string>('wordWrap', 'off');
+    const isWordWrapOn = wordWrap !== 'off';
 
     const visibleRanges = Array.isArray(editor.visibleRanges) ? editor.visibleRanges : [];
     const lineRanges: Array<{ start: number; end: number }> =
@@ -131,12 +134,12 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
           renderOptions: {
             before: {
               contentText: `\u00a0${text}\u00a0`,
-              width: colWidthCss,
+              ...(isWordWrapOn ? {} : { width: colWidthCss }),
               color: info.commit.isUncommitted ? uncommittedFgColor : fgColor,
               backgroundColor: bgColor,
               fontStyle: 'normal',
               fontWeight: 'normal',
-              ...(hideAccentBar ? { margin: '0 12px 0 0' } : {}),
+              ...(hideAccentBar && !isWordWrapOn ? { margin: '0 12px 0 0' } : {}),
             },
           },
         });
@@ -146,11 +149,21 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
             range,
             renderOptions: {
               before: {
-                contentText: '▎',
-                width: '1ch',
+                contentText: isWordWrapOn ? '▎\u00a0' : '▎',
+                ...(isWordWrapOn ? {} : { width: '1ch', margin: '0 12px 0 0' }),
                 color: heatColor,
                 backgroundColor: bgColor,
-                margin: '0 12px 0 0',
+                fontStyle: 'normal',
+                fontWeight: 'normal',
+              },
+            },
+          });
+        } else if (isWordWrapOn) {
+          stripDecorations.push({
+            range,
+            renderOptions: {
+              before: {
+                contentText: '\u00a0',
                 fontStyle: 'normal',
                 fontWeight: 'normal',
               },

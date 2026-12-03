@@ -1,2 +1,2 @@
-m_EditorVersion: 6000.0.23f1
-m_EditorVersionWithRevision: 6000.0.23f1 (e54f2d1b2c0a)
+m_EditorVersion: 6000.5.10f1
+m_EditorVersionWithRevision: 6000.5.10f1 (3bd4f66ad299)

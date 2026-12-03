@@ -53,9 +53,9 @@ Shader "TestUnity/FeatureTestLit"
             half4 Frag(Varyings input) : SV_Target
             {
                 half3 color = (half3)_BaseColor.rgb;
-#ifdef _RIM_LIGHT_ON
+                #ifdef _RIM_LIGHT_ON
                 color = ApplyRimLight(color, (half3)input.normalWS, (half3)input.viewDirWS, (half)_RimPower, (half3)_RimColor.rgb);
-#endif
+                #endif
                 return half4(color, _BaseColor.a);
             }
             ENDHLSL

@@ -85,7 +85,7 @@ const defaultUdpTransport: UnityUdpTransport = (port, pingPacket, showUsagePacke
 
     const timer = setTimeout(() => {
       finish(false);
-    }, 300);
+    }, 1500);
 
     socket.on('error', () => finish(false));
     socket.on('message', (msg) => {

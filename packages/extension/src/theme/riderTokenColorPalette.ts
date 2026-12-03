@@ -46,7 +46,6 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'constant.language.null.cs',
       'constant.language.boolean.cs',
       'keyword.preprocessor.cs',
-      'meta.preprocessor.cs',
       'punctuation.separator.hash.cs',
       'punctuation.definition.interpolation.begin.cs',
       'punctuation.definition.interpolation.end.cs',
