@@ -10,7 +10,7 @@ import {
 } from './gitBlameParser.ts';
 
 const SAFE_CSS_COLOR_RE =
-  /^(?:#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)|transparent|none)$/i;
+  /^(?:#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\(\s*\d{1,3}%?(?:\s*,\s*\d{1,3}%?){2}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)|var\(--[a-zA-Z0-9-]+\)|[a-zA-Z]{3,24})$/i;
 
 const VALID_AUTHOR_DISPLAYS = new Set<GitBlameAuthorDisplay>([
   'name',

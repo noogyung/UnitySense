@@ -63,11 +63,12 @@ public static class DaemonEntry
 
         using var server = new RpcServer(cache, projectRoot, cacheFilePath);
         cache.MarkIndexing();
-        _ = Task.Run(async () =>
+        var initialIndexTask = Task.Run(async () =>
         {
             try
             {
                 var rebuildResult = cache.BuildOrUpdateIndex(projectRoot, cacheFilePath, forceRebuild: false);
+                await server.WaitForOutputReadyAsync(cts.Token).ConfigureAwait(false);
                 try
                 {
                     await server.SendNotificationAsync(
@@ -80,6 +81,10 @@ public static class DaemonEntry
                     // Ignore errors if stream is already closed
                 }
             }
+            catch (OperationCanceledException)
+            {
+                // Shutdown requested before initial index completed
+            }
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"[UnityBrain.Daemon] Initial index error: {ex.Message}");
@@ -87,6 +92,15 @@ public static class DaemonEntry
         }, cts.Token);
 
         await server.RunAsync(stdin, stdout, cts.Token).ConfigureAwait(false);
+        cts.Cancel();
+        try
+        {
+            await initialIndexTask.ConfigureAwait(false);
+        }
+        catch
+        {
+            // Ignore shutdown cancellation/errors from background initial index
+        }
         return 0;
     }
 }

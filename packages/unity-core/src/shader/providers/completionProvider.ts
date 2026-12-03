@@ -37,22 +37,27 @@ export class ShaderCompletionProvider {
     const linePrefix = currentLineText.slice(0, position.character);
     const lineSuffix = currentLineText.slice(position.character);
 
+    const finalize = (items: CompletionItem[]): CompletionItem[] => {
+      applyMidWordReplacementEdits(items, currentLineText, linePrefix, position);
+      return items;
+    };
+
     const directiveItems = provideDirectiveCompletions(linePrefix, lineSuffix);
-    if (directiveItems) return directiveItems;
+    if (directiveItems) return finalize(directiveItems);
 
     const pragmaItems = providePragmaEntryCompletions(this.graph, filePath, position.line, linePrefix);
-    if (pragmaItems) return pragmaItems;
+    if (pragmaItems) return finalize(pragmaItems);
 
     const includeItems = provideIncludePathCompletions(this.graph, filePath, linePrefix);
-    if (includeItems) return includeItems;
+    if (includeItems) return finalize(includeItems);
 
     const memberItems = provideMemberChainCompletions(this.graph, filePath, position.line, linePrefix);
-    if (memberItems) return memberItems;
+    if (memberItems) return finalize(memberItems);
 
     const shaderLabCtx = detectShaderLabContext(documentText, position.line, position.character, filePath);
     if (shaderLabCtx !== 'hlsl') {
       const shaderLabItems = provideShaderLabCompletions(shaderLabCtx, linePrefix, lineSuffix);
-      if (shaderLabItems) return shaderLabItems;
+      if (shaderLabItems) return finalize(shaderLabItems);
     }
 
     const items = provideGeneralHlslCompletions(
@@ -63,7 +68,6 @@ export class ShaderCompletionProvider {
       linePrefix,
       lineSuffix,
     );
-    applyMidWordReplacementEdits(items, currentLineText, linePrefix, position);
-    return items;
+    return finalize(items);
   }
 }

@@ -13,12 +13,19 @@ import { isShaderFilePath, SHADER_FILE_EXTENSIONS, SHADER_LANGUAGE_IDS } from '.
 const SHADER_EXT_GLOB = `**/*.{${SHADER_FILE_EXTENSIONS.map((e) => e.slice(1)).join(',')}}`;
 const SHADER_LANG_SET = new Set<string>(SHADER_LANGUAGE_IDS);
 
+export interface ShaderLspInvalidateParams {
+  paths?: string[];
+  csPaths?: string[];
+  all?: boolean;
+  packages?: boolean;
+}
+
 export interface ShaderLspClientHandle extends vscode.Disposable {
   isRunning: () => boolean;
   handlesDocument: (doc: vscode.TextDocument) => boolean;
   sendKeywords: (keywords: string[], uri?: string) => void;
   updateContext: (ctx: UnityProjectContext) => void;
-  invalidateFiles: (params: { paths?: string[]; all?: boolean; packages?: boolean }) => void;
+  invalidateFiles: (params: ShaderLspInvalidateParams) => void;
   notifyDiagnosticsEnabled: (enabled: boolean) => void;
 }
 
@@ -67,9 +74,18 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
   let client: LanguageClient | null = null;
   let running = false;
   let disposed = false;
+  let lastReportedRunning: boolean | null = null;
   const pendingKeywords = new Map<string, string[]>();
   let pendingContext: UnityProjectContext | null = null;
+  let pendingInvalidations: ShaderLspInvalidateParams[] = [];
+  let pendingDiagnosticsEnabled: boolean | null = null;
   let stateSub: vscode.Disposable | null = null;
+
+  const notifyRunningChanged = (nextRunning: boolean) => {
+    if (lastReportedRunning === nextRunning) return;
+    lastReportedRunning = nextRunning;
+    options.onDidChangeRunning?.(nextRunning);
+  };
 
   const log = (msg: string) => {
     options.outputChannel?.appendLine(`[UnitySense Shader LSP] ${msg}`);
@@ -125,7 +141,7 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
         if (e.newState === lc.State.Stopped) {
           log('Language server stopped; falling back to in-process providers.');
         }
-        options.onDidChangeRunning?.(running);
+        notifyRunningChanged(running);
       });
     }
 
@@ -134,12 +150,19 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
       .then(() => {
         if (disposed || !client) return;
         running = true;
-        options.onDidChangeRunning?.(true);
+        notifyRunningChanged(true);
         if (pendingContext) {
           const ctxToSend = pendingContext;
           pendingContext = null;
           void client.sendNotification('unitySense/updateContext', { unityContext: ctxToSend }).catch((err) => {
             log(`Failed to flush pending context: ${String(err)}`);
+          });
+        }
+        if (pendingDiagnosticsEnabled !== null) {
+          const enabledToSend = pendingDiagnosticsEnabled;
+          pendingDiagnosticsEnabled = null;
+          void client.sendNotification('unitySense/setDiagnosticsEnabled', { enabled: enabledToSend }).catch((err) => {
+            log(`Failed to flush pending diagnostics toggle: ${String(err)}`);
           });
         }
         for (const [uriKey, kws] of pendingKeywords.entries()) {
@@ -153,6 +176,15 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
             });
         }
         pendingKeywords.clear();
+        if (pendingInvalidations.length > 0) {
+          const queued = pendingInvalidations;
+          pendingInvalidations = [];
+          for (const inv of queued) {
+            void client.sendNotification('unitySense/invalidateShaderFiles', inv).catch((err) => {
+              log(`Failed to flush pending file invalidation: ${String(err)}`);
+            });
+          }
+        }
       })
       .catch((err) => {
         running = false;
@@ -188,13 +220,21 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
       });
     },
     invalidateFiles: (params) => {
-      if (disposed || !running || !client) return;
+      if (disposed || !client) return;
+      if (!running) {
+        pendingInvalidations.push(params);
+        return;
+      }
       void client.sendNotification('unitySense/invalidateShaderFiles', params).catch((err) => {
         log(`Failed to send file invalidation: ${String(err)}`);
       });
     },
     notifyDiagnosticsEnabled: (enabled: boolean) => {
-      if (disposed || !running || !client) return;
+      if (disposed || !client) return;
+      if (!running) {
+        pendingDiagnosticsEnabled = enabled;
+        return;
+      }
       void client.sendNotification('unitySense/setDiagnosticsEnabled', { enabled }).catch((err) => {
         log(`Failed to send diagnostics toggle: ${String(err)}`);
       });
@@ -204,6 +244,8 @@ export function createShaderLspClient(options: ShaderLspClientOptions): ShaderLs
       running = false;
       pendingKeywords.clear();
       pendingContext = null;
+      pendingInvalidations = [];
+      pendingDiagnosticsEnabled = null;
       stateSub?.dispose();
       stateSub = null;
       const active = client;

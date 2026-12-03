@@ -14,6 +14,7 @@ public sealed class RpcServer : IDisposable
     private readonly string _projectRoot;
     private readonly string _cacheFilePath;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly TaskCompletionSource<bool> _outputAttached = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile Stream? _activeOutput;
 
     public RpcServer(BinaryIndexCache cache, string projectRoot, string cacheFilePath)
@@ -31,6 +32,7 @@ public sealed class RpcServer : IDisposable
     public async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken = default)
     {
         _activeOutput = output;
+        _outputAttached.TrySetResult(true);
         try
         {
             await RunCoreAsync(input, output, cancellationToken).ConfigureAwait(false);
@@ -40,6 +42,9 @@ public sealed class RpcServer : IDisposable
             _activeOutput = null;
         }
     }
+
+    public Task WaitForOutputReadyAsync(CancellationToken cancellationToken = default)
+        => _outputAttached.Task.WaitAsync(cancellationToken);
 
     private async Task RunCoreAsync(Stream input, Stream output, CancellationToken cancellationToken)
     {

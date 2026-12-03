@@ -212,6 +212,7 @@ export function cmdPackageVsix({ dev = false } = {}) {
   <Default Extension="js" ContentType="application/javascript" />
   <Default Extension="cjs" ContentType="application/javascript" />
   <Default Extension="mjs" ContentType="application/javascript" />
+  <Default Extension="sh" ContentType="application/x-sh" />
   <Default Extension="dll" ContentType="application/octet-stream" />
   <Default Extension="pdb" ContentType="application/octet-stream" />
   <Default Extension="exe" ContentType="application/octet-stream" />

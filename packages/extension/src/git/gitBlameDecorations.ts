@@ -233,7 +233,7 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
       this.statusBarItem.hide();
       return;
     }
-    this.statusBarItem.text = `$(git-commit) ${compact}`;
+    this.statusBarItem.text = `$(git-commit) ${compact.trimStart()}`;
     this.statusBarItem.tooltip = this.buildHoverMarkdown(info);
     this.statusBarItem.show();
   }

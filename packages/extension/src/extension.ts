@@ -9,6 +9,7 @@ import type { UnityEventCompletionProvider } from './completion/unityEventGenera
 import type { UnityStringCompletionProvider } from './completion/unityStringCompletionProvider.ts';
 import type { UnityProjectContext } from './contracts/index.ts';
 import { UnityProjectContextManager } from './core/unityProjectContext.ts';
+import { sharedWorkspaceFileIndex } from './core/workspaceFileIndex.ts';
 import type { CodeAutoIndentManager } from './editor/codeAutoIndent.ts';
 import { registerAssetFeature } from './features/assetFeature.ts';
 import { registerCSharpFeature } from './features/csharpFeature.ts';
@@ -81,6 +82,7 @@ export async function activate(
   }
 
   setUnityProjectContextKey(true);
+  sharedWorkspaceFileIndex.invalidate();
   if (options.cacheDir) unityContext.cacheDir = path.resolve(options.cacheDir);
 
   const settingsWatcher = new ProjectSettingsWatcher(unityContext, { enableWatchers });
@@ -179,6 +181,7 @@ export async function activate(
       if (disposed) return;
       disposed = true;
       setUnityProjectContextKey(false);
+      sharedWorkspaceFileIndex.invalidate();
       registry.disposeAll();
       if (activeApi === api) activeApi = undefined;
     },

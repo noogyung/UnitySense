@@ -110,7 +110,8 @@ export async function defaultGitBlameRunner(
   const gitBin = resolveGitExecutable(configuredGitPath);
 
   if (unsavedContent !== undefined) {
-    return runGitBlameWithStdin(gitBin, cwd, baseName, unsavedContent);
+    const stdinOutput = await runGitBlameWithStdin(gitBin, cwd, baseName, unsavedContent);
+    if (stdinOutput !== null) return stdinOutput;
   }
 
   try {

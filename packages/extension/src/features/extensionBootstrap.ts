@@ -229,13 +229,15 @@ export function registerWorkspaceWatchers(params: {
     if (uri?.fsPath) pendingCsPaths.add(uri.fsPath);
     debounceCs(() => {
       csharpFeature.eventCompletionProvider.invalidateInheritanceCache();
-      for (const p of pendingCsPaths) {
+      const changedCsPaths = Array.from(pendingCsPaths);
+      for (const p of changedCsPaths) {
         invalidateCustomEditorCache(unityContext.projectRoot, p);
       }
-      if (pendingCsPaths.size === 0) {
+      if (changedCsPaths.length === 0) {
         invalidateCustomEditorCache(unityContext.projectRoot);
       }
       pendingCsPaths.clear();
+      shaderFeature.lspClient.invalidateFiles({ csPaths: changedCsPaths });
       for (const openDoc of vscode.workspace.textDocuments) {
         shaderFeature.updateShaderDiagnostics(openDoc);
       }

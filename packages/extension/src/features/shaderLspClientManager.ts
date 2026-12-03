@@ -266,12 +266,15 @@ export function createShaderLspClientManager(
       : []),
     vscode.workspace.onDidSaveTextDocument((doc) => {
       if (isShaderDocument(doc)) {
+        sharedWorkspaceFileIndex.invalidate(path.join(getActiveContext().projectRoot, 'Assets'));
         cachedShaderIndex = null;
         cachedShaderKeywords = null;
+        lspClient.invalidateFiles({ paths: [doc.uri.fsPath] });
         unityShaderLogProvider.markDocumentSaved(doc);
         updateShaderDiagnostics(doc);
       } else if (doc.fileName.toLowerCase().endsWith('.cs')) {
         invalidateCustomEditorCache(unityContext.projectRoot, doc.fileName);
+        lspClient.invalidateFiles({ csPaths: [doc.uri.fsPath] });
         for (const openDoc of vscode.workspace.textDocuments) {
           updateShaderDiagnostics(openDoc);
         }
@@ -318,6 +321,7 @@ export function createShaderLspClientManager(
     updateShaderDiagnostics,
     scheduleShaderDiagnostics,
     updateContext: (nextCtx) => {
+      sharedWorkspaceFileIndex.invalidate();
       shaderGraph.updateContext(nextCtx);
       shaderGraph.registerWorkspaceShaderFiles(
         walkShaderFiles(path.join(nextCtx.projectRoot, 'Assets')),

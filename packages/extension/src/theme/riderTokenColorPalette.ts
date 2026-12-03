@@ -231,13 +231,18 @@ export const RIDER_DARK_TEXTMATE_RULES: readonly TextMateRule[] = Object.freeze(
       'punctuation.definition.string.begin.cs',
       'punctuation.definition.string.end.cs',
       'string.quoted.double.shaderlab',
+      'string.quoted.double.hlsl',
       'string.quoted.other.include.hlsl',
     ],
     settings: { foreground: '#C9A26D' },
   },
   {
     name: `${MANAGED_RULE_PREFIX} String Escape Sequences`,
-    scope: ['constant.character.escape.cs', 'constant.character.escape.shaderlab'],
+    scope: [
+      'constant.character.escape.cs',
+      'constant.character.escape.shaderlab',
+      'constant.character.escape.hlsl',
+    ],
     settings: { foreground: '#E1BFFF' },
   },
   {

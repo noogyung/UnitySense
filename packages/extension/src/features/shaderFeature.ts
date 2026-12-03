@@ -213,26 +213,35 @@ export function registerShaderFeature(options: {
                 : undefined;
             const ci = new vscode.CompletionItem(item.label, mappedKind);
             ci.detail = item.detail;
-            if (replaceRange) {
-              ci.range = replaceRange;
+            const mappedRange = item.textEdit?.range
+              ? new vscode.Range(
+                  item.textEdit.range.start.line,
+                  item.textEdit.range.start.character,
+                  item.textEdit.range.end.line,
+                  item.textEdit.range.end.character,
+                )
+              : replaceRange;
+            if (mappedRange) {
+              ci.range = mappedRange;
             }
             if (typeof item.documentation === 'string') {
               ci.documentation = item.documentation;
             } else if (item.documentation && typeof item.documentation === 'object' && 'value' in item.documentation) {
               ci.documentation = new vscode.MarkdownString(String(item.documentation.value));
             }
-            if (item.insertText) {
+            const rawInsert = item.textEdit?.newText ?? item.insertText;
+            if (rawInsert) {
               if (
                 hasTrailingCallParen &&
-                item.insertText.includes('(') &&
-                item.insertText.endsWith(')')
+                rawInsert.includes('(') &&
+                rawInsert.endsWith(')')
               ) {
                 ci.insertText = item.label;
               } else {
                 ci.insertText =
                   item.insertTextFormat === 2
-                    ? new vscode.SnippetString(item.insertText)
-                    : item.insertText;
+                    ? new vscode.SnippetString(rawInsert)
+                    : rawInsert;
               }
             }
             if (item.filterText) ci.filterText = item.filterText;
@@ -367,6 +376,7 @@ export function registerShaderFeature(options: {
         shaderDiagnosticCollection,
         shaderLiveOutputChannel,
         unityShaderLogProvider,
+        (doc) => lspClient.isRunning() && lspClient.handlesDocument(doc),
       ),
     ),
   );

@@ -28,12 +28,16 @@ export function loadUnityApiDatabase(extensionPath?: string): UnityApiDatabase {
       : import.meta.url
         ? path.dirname(fileURLToPath(import.meta.url))
         : process.cwd();
+  candidates.push(path.resolve(here, '../resources/unity-api.json'));
   candidates.push(path.resolve(here, '../../resources/unity-api.json'));
   candidates.push(path.resolve(here, '../../../resources/unity-api.json'));
 
   for (const cand of candidates) {
-    if (fs.existsSync(cand)) {
+    if (!fs.existsSync(cand)) continue;
+    try {
       return JSON.parse(fs.readFileSync(cand, 'utf8')) as UnityApiDatabase;
+    } catch {
+      // Ignore unreadable or malformed candidate and try next
     }
   }
   return { schemaVersion: 1, generatedAt: new Date().toISOString(), types: [] };

@@ -17,6 +17,7 @@ import { ShaderDefinitionProvider } from '../../unity-core/src/shader/providers/
 import { ShaderCompletionProvider } from '../../unity-core/src/shader/providers/completionProvider.ts';
 import { ShaderHoverProvider } from '../../unity-core/src/shader/providers/hoverProvider.ts';
 import { isShaderFilePath } from '../../unity-core/src/vfs/virtualPathResolver.ts';
+import { invalidateCustomEditorCache } from '../../unity-core/src/shader/diagnostics/propertiesValidator.ts';
 import { collectLspShaderDiagnostics } from './lspDiagnostics.ts';
 
 function walkShaderFiles(dir: string, out: string[] = []): string[] {
@@ -277,10 +278,20 @@ export function createShaderLanguageServer(
 
   connection.onNotification(
     'unitySense/invalidateShaderFiles',
-    (params: { paths?: string[]; all?: boolean; packages?: boolean }) => {
+    (params: { paths?: string[]; csPaths?: string[]; all?: boolean; packages?: boolean }) => {
       if (!graph) return;
-      if (params?.packages) {
+      if (params?.packages || params?.all) {
         graph.getResolver().invalidateCache();
+        invalidateCustomEditorCache(context?.projectRoot);
+      }
+      if (Array.isArray(params?.csPaths)) {
+        if (params.csPaths.length === 0) {
+          invalidateCustomEditorCache(context?.projectRoot);
+        } else {
+          for (const csPath of params.csPaths) {
+            invalidateCustomEditorCache(context?.projectRoot, csPath);
+          }
+        }
       }
       if (params?.all) {
         graph.invalidateAll();

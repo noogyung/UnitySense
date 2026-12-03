@@ -84,7 +84,10 @@ export function walkDirectorySafe(rootDir: string, extSet?: ReadonlySet<string>)
     } catch {
       continue;
     }
-    const dirKey = process.platform === 'win32' ? realDir.toLowerCase() : realDir;
+    const dirKey =
+      process.platform === 'win32' || process.platform === 'darwin'
+        ? realDir.toLowerCase()
+        : realDir;
     if (visitedDirs.has(dirKey)) continue;
     visitedDirs.add(dirKey);
 

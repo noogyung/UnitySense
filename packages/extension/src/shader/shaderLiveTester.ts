@@ -327,6 +327,7 @@ export async function executeShaderLiveTestCommand(
   diagnosticCollection: vscode.DiagnosticCollection,
   outputChannel?: vscode.OutputChannel,
   unityShaderLogProvider?: { getDiagnosticsForDocument(doc: vscode.TextDocument): vscode.Diagnostic[] },
+  isLspHandlingDocument?: (doc: vscode.TextDocument) => boolean,
 ): Promise<ShaderLiveTestResult | null> {
   const editor = vscode.window.activeTextEditor;
   if (!editor || !isShaderDocument(editor.document)) {
@@ -336,29 +337,38 @@ export async function executeShaderLiveTestCommand(
 
   const doc = editor.document;
   const result = runShaderLiveTest(doc, shaderGraph, unityShaderLogProvider);
-  let mergedDiagnostics = result.diagnostics;
-  if (!unityShaderLogProvider) {
-    const existingDiags =
-      typeof (diagnosticCollection as unknown as { get?: (uri: vscode.Uri) => readonly vscode.Diagnostic[] }).get ===
-      'function'
-        ? (diagnosticCollection as unknown as { get: (uri: vscode.Uri) => readonly vscode.Diagnostic[] }).get(doc.uri) ?? []
-        : [];
-    const preservedUnityCompilerDiags = existingDiags.filter(
-      (d) => d.source === 'Unity Shader Compiler',
-    );
-    const seenKeys = new Set(
-      result.diagnostics.map((d) => `${d.range.start.line}|${d.message}`),
-    );
-    mergedDiagnostics = [...result.diagnostics];
-    for (const d of preservedUnityCompilerDiags) {
-      const key = `${d.range.start.line}|${d.message}`;
-      if (!seenKeys.has(key)) {
-        seenKeys.add(key);
-        mergedDiagnostics.push(d);
+  if (isLspHandlingDocument?.(doc)) {
+    const unityLogDiags = unityShaderLogProvider ? unityShaderLogProvider.getDiagnosticsForDocument(doc) : [];
+    if (unityLogDiags.length > 0) {
+      diagnosticCollection.set(doc.uri, unityLogDiags);
+    } else {
+      diagnosticCollection.delete(doc.uri);
+    }
+  } else {
+    let mergedDiagnostics = result.diagnostics;
+    if (!unityShaderLogProvider) {
+      const existingDiags =
+        typeof (diagnosticCollection as unknown as { get?: (uri: vscode.Uri) => readonly vscode.Diagnostic[] }).get ===
+        'function'
+          ? (diagnosticCollection as unknown as { get: (uri: vscode.Uri) => readonly vscode.Diagnostic[] }).get(doc.uri) ?? []
+          : [];
+      const preservedUnityCompilerDiags = existingDiags.filter(
+        (d) => d.source === 'Unity Shader Compiler',
+      );
+      const seenKeys = new Set(
+        result.diagnostics.map((d) => `${d.range.start.line}|${d.message}`),
+      );
+      mergedDiagnostics = [...result.diagnostics];
+      for (const d of preservedUnityCompilerDiags) {
+        const key = `${d.range.start.line}|${d.message}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          mergedDiagnostics.push(d);
+        }
       }
     }
+    diagnosticCollection.set(doc.uri, mergedDiagnostics);
   }
-  diagnosticCollection.set(doc.uri, mergedDiagnostics);
 
   let channel = outputChannel;
   if (!channel) {

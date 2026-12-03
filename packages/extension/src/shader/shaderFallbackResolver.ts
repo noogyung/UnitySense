@@ -421,7 +421,7 @@ export function resolveShaderDefinitionByName(
   const trimmedName = shaderName.trim();
   let index = getOrBuildShaderNameIndex(resolver, fromFilePath);
   let shaderLoc = index.get(trimmedName);
-  if (shaderLoc && !fs.existsSync(shaderLoc.filePath)) {
+  if (!shaderLoc || !fs.existsSync(shaderLoc.filePath)) {
     invalidateShaderNameCache(getResolverProjectRoot(resolver));
     index = getOrBuildShaderNameIndex(resolver, fromFilePath);
     shaderLoc = index.get(trimmedName);

@@ -198,6 +198,7 @@ export function registerCSharpFeature(options: {
               csharpDiagTimers.delete(key);
             }
             latestDiagnosticVersion.delete(key);
+            lastRoslynPerfKeyByUri.delete(key);
             if (doc.languageId === 'csharp') {
               csharpDiagnosticCollection.delete(doc.uri);
             }

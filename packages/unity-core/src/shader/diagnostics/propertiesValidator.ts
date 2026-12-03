@@ -2,9 +2,11 @@ import fs from 'node:fs';
 import { blankShaderCommentsPreservingLayout } from '../parser/shaderLabVirtualDoc.ts';
 import {
   extractCustomEditorDirectives,
+  invalidateCustomEditorCache,
   isBuiltInCompiledShaderGui,
   resolveCustomEditorProperties,
 } from '../../../../extension/src/shader/shaderCustomEditorResolver.ts';
+export { invalidateCustomEditorCache };
 import { VALID_SHADERLAB_PROP_TYPES } from './shaderTextUtils.ts';
 import type { PureDiagnostic, ShaderDiagnosticContext } from './types.ts';
 
