@@ -62,6 +62,6 @@ Shader "TestUnity/FeatureTestLit"
         }
     }
 
-    Fallback "TestUnity/FallbackBase"
-    CustomEditor "TestUnity.Editor.TestCustomShaderGUI"
+    Fallback "Diffuse"
+    CustomEditor "TestUnity.Gameplay.TestCustomShaderGUI"
 }

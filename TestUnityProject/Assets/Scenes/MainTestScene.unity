@@ -63,7 +63,7 @@ MonoBehaviour:
     m_PersistentCalls:
       m_Calls:
       - m_Target: {fileID: 100002}
-        m_TargetAssemblyTypeName: TestUnity.Gameplay.AssetUsageCodeLensTarget, TestUnity.Gameplay
+        m_TargetAssemblyTypeName: TestUnity.Gameplay.UnitySenseTestScript, TestUnity.Gameplay
         m_MethodName: OnStartClicked
         m_Mode: 1
         m_Arguments:
