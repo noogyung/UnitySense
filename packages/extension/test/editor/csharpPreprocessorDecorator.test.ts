@@ -55,7 +55,7 @@ describe('csharpPreprocessorDecorator', () => {
     assert.equal(isLineInInactiveCSharpBranch(source, 16), false);
   });
 
-  it('collects project defines from .csproj, ProjectSettings.asset, and csc.rsp and applies opacity 0.45 decoration', () => {
+  it('collects project defines from .csproj, ProjectSettings.asset, and csc.rsp and applies opacity 0.45 decoration', async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'unitysense-csdef-'));
     try {
       fs.mkdirSync(path.join(tmpRoot, 'Assets', 'Scripts'), { recursive: true });
@@ -103,12 +103,35 @@ describe('csharpPreprocessorDecorator', () => {
       const decorator = new CSharpInactiveBranchDecorator(tmpRoot);
       decorator.refreshEditor(mockEditor);
 
-      // Alpha-only decoration (preserves original syntax colors with reduced opacity)
+      // Alpha-only decoration by default (0 token color decorations)
       assert.equal(appliedDecorations.length, 1);
       assert.equal(appliedDecorations[0].length, 1);
       assert.equal(appliedDecorations[0][0].start.line, 3);
       assert.equal(appliedDecorations[0][0].end.line, 3);
       decorator.dispose();
+
+      // Opt-in Roslyn excludedCode workaround: unitySense.csharp.inactiveBranchColorRestore = true
+      await vscode.workspace
+        .getConfiguration('unitySense')
+        .update('csharp.inactiveBranchColorRestore', true, true);
+      try {
+        const appliedRestored: vscode.Range[][] = [];
+        const restoreEditor = {
+          document: doc,
+          setDecorations: (_type: vscode.TextEditorDecorationType, ranges: vscode.Range[]) => {
+            appliedRestored.push(ranges);
+          },
+        } as unknown as vscode.TextEditor;
+        const restoreDecorator = new CSharpInactiveBranchDecorator(tmpRoot);
+        restoreDecorator.refreshEditor(restoreEditor);
+        // 1 opacity decoration + 9 per-token color restore decorations
+        assert.equal(appliedRestored.length, 10);
+        restoreDecorator.dispose();
+      } finally {
+        await vscode.workspace
+          .getConfiguration('unitySense')
+          .update('csharp.inactiveBranchColorRestore', false, true);
+      }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

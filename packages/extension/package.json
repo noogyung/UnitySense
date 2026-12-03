@@ -344,6 +344,11 @@
           "default": true,
           "description": "[UnitySense] 프로젝트 파일을 수정하지 않는 경량 C# Unity 정적 진단(성능/문자열/Burst)을 활성화합니다."
         },
+        "unitySense.csharp.inactiveBranchColorRestore": {
+          "type": "boolean",
+          "default": false,
+          "description": "[UnitySense] 비활성 C# #if 전처리기 분기에서 Roslyn(excludedCode)의 회색 덮어쓰기를 우회하여 구문 색상을 복원한 뒤 투명도(alpha)만 낮춰 표시합니다. false면 투명도(opacity)만 적용합니다."
+        },
         "unitySense.unityEditorPath": {
           "type": "string",
           "default": "",
