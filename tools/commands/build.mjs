@@ -62,11 +62,21 @@ export function cmdBuildDaemon() {
   if (res.status !== 0) process.exit(res.status ?? 1);
 
   const releaseRoot = path.join(ROOT, 'packages', 'unity-daemon', 'bin', 'Release');
-  const preferredTfms =
-    process.env.UseNet8Release === 'true' ? ['net8.0', 'net10.0'] : ['net10.0', 'net8.0'];
+  const net8Exists = fs.existsSync(path.join(releaseRoot, 'net8.0', 'UnityBrain.Daemon.dll'));
+  const tfmCandidates = fs.existsSync(releaseRoot)
+    ? fs
+        .readdirSync(releaseRoot, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && fs.existsSync(path.join(releaseRoot, e.name, 'UnityBrain.Daemon.dll')))
+        .map((e) => ({
+          tfm: e.name,
+          mtimeMs: fs.statSync(path.join(releaseRoot, e.name, 'UnityBrain.Daemon.dll')).mtimeMs,
+        }))
+        .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    : [];
   const chosenTfm =
-    preferredTfms.find((t) => fs.existsSync(path.join(releaseRoot, t, 'UnityBrain.Daemon.dll'))) ??
-    fs.readdirSync(releaseRoot).find((t) => fs.existsSync(path.join(releaseRoot, t, 'UnityBrain.Daemon.dll')));
+    process.env.UseNet8Release === 'true' && net8Exists
+      ? 'net8.0'
+      : tfmCandidates[0]?.tfm;
   if (!chosenTfm) {
     console.error('No Release TFM directory containing UnityBrain.Daemon.dll found.');
     process.exit(1);
