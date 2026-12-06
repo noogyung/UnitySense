@@ -3,7 +3,7 @@
   "version": "1.0.1",
   "private": true,
   "type": "module",
-  "main": "./dist/server.js",
+  "main": "./dist/server.cjs",
   "scripts": {
     "build": "node ../../tools/cli.mjs build:lsp",
     "test": "node ../../tools/cli.mjs test shader-lsp"

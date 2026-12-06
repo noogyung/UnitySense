@@ -64,6 +64,15 @@ export function cmdVerifyInvariants() {
       );
     }
   }
+  const coreSrcRoot = path.join(ROOT, 'packages', 'unity-core', 'src');
+  for (const file of walkFiles(coreSrcRoot, (f) => f.endsWith('.ts') || f.endsWith('.mts'))) {
+    const src = fs.readFileSync(file, 'utf8');
+    if (/(?:from|import)\s*\(?['"][^'"]*(?:extension\/src|shader-lsp\/src)[^'"]*['"]/.test(src)) {
+      errors.push(
+        `[PackageBoundary] ${path.relative(ROOT, file)} must NOT import from 'extension/src' or 'shader-lsp/src'.`,
+      );
+    }
+  }
 
   // 2. LSP Single Ownership: server.ts must NOT advertise documentSymbolProvider: true
   const serverPath = path.join(ROOT, 'packages', 'shader-lsp', 'src', 'server.ts');
@@ -81,9 +90,7 @@ export function cmdVerifyInvariants() {
     ...walkFiles(path.join(ROOT, 'packages', 'extension', 'src', 'shader', 'diagnostics'), (f) =>
       f.endsWith('.ts') && !f.endsWith('Adapter.ts'),
     ),
-    ...walkFiles(path.join(ROOT, 'packages', 'extension', 'src', 'shader', 'customEditor'), (f) =>
-      f.endsWith('.ts'),
-    ),
+    path.join(ROOT, 'packages', 'extension', 'src', 'shader', 'shaderFallbackParser.ts'),
     ...walkFiles(path.join(ROOT, 'packages', 'extension', 'src', 'editor', 'preprocessor'), (f) =>
       f.endsWith('.ts'),
     ),

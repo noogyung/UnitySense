@@ -4,13 +4,13 @@ export {
   type CustomEditorResolution,
   invalidateCustomEditorCache,
   isBuiltInCompiledShaderGui,
-} from './customEditor/customEditorCache.ts';
+} from '../../../unity-core/src/shader/customEditor/customEditorCache.ts';
 export {
   resolveCustomEditorDefinition,
   resolveCustomEditorProperties,
-} from './customEditor/customEditorMatcher.ts';
+} from '../../../unity-core/src/shader/customEditor/customEditorMatcher.ts';
 export {
   extractCustomEditorDirectives,
   extractCustomEditorNames,
   findCustomEditorAtPosition,
-} from './customEditor/customEditorScanner.ts';
+} from '../../../unity-core/src/shader/customEditor/customEditorScanner.ts';

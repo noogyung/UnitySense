@@ -3,7 +3,7 @@ import path from 'node:path';
 import {
   normalizePathKey,
   type UnityVirtualPathResolver,
-} from '../../../../unity-core/src/vfs/virtualPathResolver.ts';
+} from '../../vfs/virtualPathResolver.ts';
 import {
   getResolverProjectRoot,
   type ProjectCustomEditorCache,

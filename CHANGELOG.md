@@ -13,8 +13,12 @@ All notable changes to the **UnitySense** extension will be documented in this f
   - ShaderLab 렌더 상태(`Cull`, `ZWrite`, `ZTest`, `Blend`, `BlendOp`, `ColorMask`, `AlphaToMask`, `Stencil` `Comp`/`Pass`/`Fail`/`ZFail`) 유효성 검사를 추가했습니다 (`[Prop]` 및 RT 인덱스 허용).
   - HLSL `struct { ... }` 뒤 `;` 누락, 대입문/구조체 변수 선언 끝 `;` 누락, 해석된 구조체 타입에 존재하지 않는 `.member` 접근 오타를 Unity 리임포트 전에 `Error`로 보고합니다.
 - **Git Blame 자동 줄바꿈(Word Wrap) 보존 및 상태 표시줄 팝업 UX 개선 (`RiderGitBlameProvider`)**:
-  - `unitySense.gitBlame.showGutterColumn` 기본값을 `false`로 변경하여, 자동 줄바꿈 시 코드가 좌측 열 너비만큼 밀려 오른쪽이 잘리는 문제를 방지하고 필요 시에만 Annotate 열을 켜도록 개선했습니다.
-  - 대신 `unitySense.gitBlame.showStatusBar`(기본값 `true`)를 추가해 하단 상태 표시줄에 현재 줄의 Git Blame 요약·툴팁을 상시 표시하고, 클릭 또는 `unitySense.showBlamePopup` 명령으로 컴팩트한 커밋 정보/복사/Annotate 토글 팝업을 열 수 있습니다.
+  - `unitySense.gitBlame.showGutterColumn` 기본값을 `false`로 변경하고, `unitySense.gitBlame.showStatusBar`(기본값 `true`) 및 `unitySense.showBlamePopup`을 추가해 하단 상태 표시줄 요약·툴팁·팝업으로 비침습적 조회를 지원합니다.
+  - 좌측 거터 열 활성화 시에도 `buildWrapContinuationCss`를 통해 자동 줄바꿈된 후속 줄(Visual Row 2+)이 좌측 Blame 열 아래로 침범하지 않도록 정렬을 유지합니다.
+- **설정 그룹화 및 C# 전처리기/탐색 개선**:
+  - 확장 설정 30개 항목을 6개 기능 카테고리(`General & Editor`, `C# & Analyzers`, `Rider Highlighting`, `CodeLens`, `ShaderLab / HLSL`, `Git Blame`)로 그룹화했습니다.
+  - `unitySense.csharp.inactiveBranchColorRestore`(기본값 `false`) 옵션을 추가해 비활성 `#if` 분기에서 기본 투명도(`0.45`)만 적용하거나 Roslyn `excludedCode` 회색 덮어쓰기를 우회할 수 있습니다.
+  - C# `#if`/`#elif`/`#undef` 전처리기 심볼의 단어 중간 자동완성(`UnityCSharpPreprocessorCompletionProvider`)과 `CompareTag`/`NameToLayer`/`Input.GetAxis` F12 이동(`TagManager.asset`/`InputManager.asset`) 및 일반 문자열 `"..."` 내부 `string.cs` 오작동 차단을 추가했습니다.
 
 ### Changed
 - **Build, Typecheck & Test Infrastructure**:
@@ -32,8 +36,9 @@ All notable changes to the **UnitySense** extension will be documented in this f
 
 ### Fixed
 - **Safety & Environment Isolation**:
-  - Scoped `RiderHighlightingManager` strictly to `.cs` files with backup restore, serialized sync queue, and `ColorThemeKind` detection.
-  - Removed `ced-*` CSS breakout injection in `RiderGitBlameProvider`, added color sanitization, `visibleRanges` virtualization, async generation guard, 10s timeout, and SHA-256 commit hash support in `gitBlameParser.ts`.
+  - Scoped `RiderHighlightingManager` strictly to `.cs` files with backup restore, serialized sync queue, `ColorThemeKind` detection, and removed `meta.preprocessor.cs` from keyword blue rules so `#if UNITY_EDITOR` blocks preserve normal C# syntax colors.
+  - Restored `buildWrapContinuationCss` soft-wrap continuation alignment in `GitBlameDecorationRenderer`, added CSS color sanitization, `visibleRanges` virtualization, async generation guard, 10s timeout, and SHA-256 commit hash support in `gitBlameParser.ts`.
+  - Moved `customEditor` pure modules into `packages/unity-core/src/shader/customEditor/` to eliminate reverse `unity-core -> extension` imports, updated `build:daemon` to copy the newest built TFM artifact, and increased Unity Editor UDP ping timeout to `1500ms`.
   - Restricted `MetaFileSyncManager` create-time `.meta` generation to safe asset types with 2500ms Unity delay and per-item error isolation; preserved JSONC comments/properties in `unityEditorIntegration.ts`; gated Unity-only Command Palette entries via `unitySense.isUnityProject`.
 - **C# & Shader Parser/Diagnostic Accuracy**:
   - Added `docs/FEATURE_MAP.md` and `node tools/cli.mjs verify:invariants` (TextMate scope coverage & language isolation, LSP single ownership, process boundary, and `terminateProcess.sh` bundle checks).

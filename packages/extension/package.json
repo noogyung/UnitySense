@@ -55,10 +55,6 @@
     "vscode:prepublish": "node ../../tools/cli.mjs build",
     "package:vsce": "npx --yes @vscode/vsce package --no-dependencies"
   },
-  "dependencies": {
-    "vscode-jsonrpc": "^8.2.0",
-    "vscode-languageserver": "^9.0.1"
-  },
   "devDependencies": {
     "vscode": "^1.90.0",
     "vitest": "^2.1.0"
