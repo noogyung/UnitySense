@@ -1,6 +1,7 @@
 import path from 'node:path';
 import * as vscode from 'vscode';
 import type { GitBlameConfigReader } from './gitBlameConfig.ts';
+import { buildWrapContinuationCss } from './gitBlameFormatter.ts';
 import {
   computeHeatBackgroundColor,
   computeHeatStripColor,
@@ -17,6 +18,9 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
   private readonly config: GitBlameConfigReader;
   private readonly gutterDecorationType: vscode.TextEditorDecorationType;
   private readonly heatStripDecorationType: vscode.TextEditorDecorationType;
+  private readonly firstCharMarkerDecorationType: vscode.TextEditorDecorationType;
+  private wrapContinuationDecorationType: vscode.TextEditorDecorationType;
+  private wrapContinuationSpecKey = '';
   private readonly inlineDecorationType: vscode.TextEditorDecorationType;
   private readonly statusBarItem: vscode.StatusBarItem | undefined;
 
@@ -38,9 +42,15 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
       before: {
         fontStyle: 'normal',
         fontWeight: 'normal',
+        width: '1ch',
+        margin: '0 12px 0 0',
         textDecoration: 'none; overflow: clip; white-space: pre; box-sizing: border-box;',
       },
     });
+    this.firstCharMarkerDecorationType = vscode.window.createTextEditorDecorationType({
+      textDecoration: 'none',
+    });
+    this.wrapContinuationDecorationType = this.createWrapContinuationType();
     this.inlineDecorationType = vscode.window.createTextEditorDecorationType({
       after: {
         fontStyle: 'italic',
@@ -49,9 +59,56 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
     });
   }
 
+  private computeWrapSpecKey(): {
+    key: string;
+    columnWidth: number;
+    hideAccentBar: boolean;
+    customBgColor: string;
+    customAccentColor: string;
+  } {
+    const columnWidth = this.config.getColumnWidth();
+    const customBgColor = this.config.getCustomBackgroundColor();
+    const customAccentColor = this.config.getCustomAccentBarColor();
+    const hideAccentBar =
+      customAccentColor.toLowerCase() === 'none' ||
+      customAccentColor.toLowerCase() === 'transparent';
+    const key = `${columnWidth}|${hideAccentBar ? '1' : '0'}|${customBgColor}|${customAccentColor}`;
+    return { key, columnWidth, hideAccentBar, customBgColor, customAccentColor };
+  }
+
+  private createWrapContinuationType(): vscode.TextEditorDecorationType {
+    const spec = this.computeWrapSpecKey();
+    this.wrapContinuationSpecKey = spec.key;
+    return vscode.window.createTextEditorDecorationType({
+      textDecoration: buildWrapContinuationCss(
+        spec.columnWidth,
+        spec.hideAccentBar,
+        spec.customBgColor,
+        spec.customAccentColor,
+      ),
+    });
+  }
+
+  public ensureWrapContinuationDecorationType(): void {
+    const spec = this.computeWrapSpecKey();
+    if (spec.key === this.wrapContinuationSpecKey) return;
+
+    const prevType = this.wrapContinuationDecorationType;
+    for (const editor of vscode.window.visibleTextEditors) {
+      editor.setDecorations?.(prevType, []);
+    }
+    if (vscode.window.activeTextEditor) {
+      vscode.window.activeTextEditor.setDecorations?.(prevType, []);
+    }
+    prevType.dispose();
+    this.wrapContinuationDecorationType = this.createWrapContinuationType();
+  }
+
   public clearGutterDecorations(editor: vscode.TextEditor): void {
     editor.setDecorations?.(this.gutterDecorationType, []);
     editor.setDecorations?.(this.heatStripDecorationType, []);
+    editor.setDecorations?.(this.firstCharMarkerDecorationType, []);
+    editor.setDecorations?.(this.wrapContinuationDecorationType, []);
   }
 
   public clearInlineDecorations(editor: vscode.TextEditor): void {
@@ -82,11 +139,10 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
     const nowMs = Date.now();
     const columnDecorations: vscode.DecorationOptions[] = [];
     const stripDecorations: vscode.DecorationOptions[] = [];
+    const firstCharRanges: vscode.Range[] = [];
+    const wrapContinuationRanges: vscode.Range[] = [];
 
-    const wordWrap = vscode.workspace
-      .getConfiguration('editor', editor.document.uri)
-      .get<string>('wordWrap', 'off');
-    const isWordWrapOn = wordWrap !== 'off';
+    this.ensureWrapContinuationDecorationType();
 
     const visibleRanges = Array.isArray(editor.visibleRanges) ? editor.visibleRanges : [];
     const lineRanges: Array<{ start: number; end: number }> =
@@ -134,12 +190,12 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
           renderOptions: {
             before: {
               contentText: `\u00a0${text}\u00a0`,
-              ...(isWordWrapOn ? {} : { width: colWidthCss }),
+              width: colWidthCss,
               color: info.commit.isUncommitted ? uncommittedFgColor : fgColor,
               backgroundColor: bgColor,
               fontStyle: 'normal',
               fontWeight: 'normal',
-              ...(hideAccentBar && !isWordWrapOn ? { margin: '0 12px 0 0' } : {}),
+              ...(hideAccentBar ? { margin: '0 12px 0 0' } : {}),
             },
           },
         });
@@ -149,32 +205,30 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
             range,
             renderOptions: {
               before: {
-                contentText: isWordWrapOn ? '▎\u00a0' : '▎',
-                ...(isWordWrapOn ? {} : { width: '1ch', margin: '0 12px 0 0' }),
+                contentText: '▎',
+                width: '1ch',
                 color: heatColor,
                 backgroundColor: bgColor,
-                fontStyle: 'normal',
-                fontWeight: 'normal',
-              },
-            },
-          });
-        } else if (isWordWrapOn) {
-          stripDecorations.push({
-            range,
-            renderOptions: {
-              before: {
-                contentText: '\u00a0',
+                margin: '0 12px 0 0',
                 fontStyle: 'normal',
                 fontWeight: 'normal',
               },
             },
           });
         }
+
+        const lineLen = editor.document.lineAt(lineIdx).text.length;
+        if (lineLen >= 2) {
+          firstCharRanges.push(new vscode.Range(lineIdx, 0, lineIdx, 1));
+          wrapContinuationRanges.push(new vscode.Range(lineIdx, 1, lineIdx, lineLen));
+        }
       }
     }
 
     editor.setDecorations?.(this.gutterDecorationType, columnDecorations);
     editor.setDecorations?.(this.heatStripDecorationType, stripDecorations);
+    editor.setDecorations?.(this.firstCharMarkerDecorationType, firstCharRanges);
+    editor.setDecorations?.(this.wrapContinuationDecorationType, wrapContinuationRanges);
   }
 
   public applyInlineCurrentLine(
@@ -352,6 +406,8 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
     }
     this.gutterDecorationType.dispose();
     this.heatStripDecorationType.dispose();
+    this.firstCharMarkerDecorationType.dispose();
+    this.wrapContinuationDecorationType.dispose();
     this.inlineDecorationType.dispose();
     this.statusBarItem?.dispose();
   }

@@ -277,17 +277,22 @@ describe('Master Forensic Audit Regressions', () => {
     expect(kwRule?.scope).not.toContain('meta.preprocessor.cs');
   });
 
-  it('omits CSS width and margin on Git Blame gutter decorations when editor.wordWrap is on', async () => {
+  it('emits wrap-continuation alignment ranges and fixed column widths when editor.wordWrap is on', async () => {
     const doc = vscode.__mock.createTextDocument(vscode.Uri.file('D:/Repo/WrapTest.cs'), 'int a = 1;', 'csharp');
-    const captured: Array<{ before?: Record<string, unknown> }> = [];
+    const capturedWidths: Array<unknown> = [];
+    const capturedRanges: vscode.Range[][] = [];
     const mockEditor = {
       document: doc,
       visibleRanges: [new vscode.Range(0, 0, 0, 10)],
-      setDecorations: (_t: vscode.TextEditorDecorationType, opts: vscode.DecorationOptions[]) => {
-        for (const o of opts) {
-          if (o.renderOptions?.before) {
-            captured.push({ before: o.renderOptions.before as Record<string, unknown> });
+      setDecorations: (_t: vscode.TextEditorDecorationType, opts: Array<vscode.DecorationOptions | vscode.Range>) => {
+        if (opts.length > 0 && 'range' in opts[0]) {
+          for (const o of opts as vscode.DecorationOptions[]) {
+            if (o.renderOptions?.before?.width !== undefined) {
+              capturedWidths.push(o.renderOptions.before.width);
+            }
           }
+        } else if (opts.length > 0) {
+          capturedRanges.push(opts as vscode.Range[]);
         }
       },
     } as unknown as vscode.TextEditor;
@@ -315,11 +320,10 @@ describe('Master Forensic Audit Regressions', () => {
         ],
       ]);
       renderer.applyGutterDecorations(mockEditor, blameMap);
-      expect(captured.length).toBeGreaterThan(0);
-      for (const entry of captured) {
-        expect(entry.before?.width).toBeUndefined();
-        expect(entry.before?.margin).toBeUndefined();
-      }
+      expect(capturedWidths).toEqual(['22ch', '1ch']);
+      expect(capturedRanges.length).toBe(2);
+      expect(capturedRanges[0][0]).toEqual(new vscode.Range(0, 0, 0, 1));
+      expect(capturedRanges[1][0]).toEqual(new vscode.Range(0, 1, 0, 10));
     } finally {
       await vscode.workspace.getConfiguration('editor').update('wordWrap', 'off', true);
       renderer.dispose();

@@ -366,3 +366,26 @@ export function computeHeatBackgroundColor(
   if (ageDays <= 180) return 'rgba(148, 163, 184, 0.10)';
   return 'rgba(148, 163, 184, 0.04)';
 }
+
+/** Builds CSS for soft-wrapped continuation rows (Visual Row 2+) so wrapped lines align past the blame column. */
+export function buildWrapContinuationCss(
+  columnWidth: number,
+  hideAccentBar: boolean,
+  customBgColor: string,
+  customAccentColor: string,
+): string {
+  const spacerPad = '\u00a0'.repeat(columnWidth + 2);
+  const barGlyph = hideAccentBar ? '' : '▎';
+  const totalCh = columnWidth + (hideAccentBar ? 2 : 3);
+  const bg = customBgColor || 'rgba(148, 163, 184, 0.04)';
+  const barColor = customAccentColor && !hideAccentBar
+    ? customAccentColor
+    : 'rgba(148, 163, 184, 0.25)';
+
+  return [
+    'none;',
+    `&:not([class*="ced-"] ~ &) { margin-left: calc(${totalCh}ch + 12px); }`,
+    `&:not([class*="ced-"] ~ &)::before { content: "${spacerPad}${barGlyph}"; position: absolute; left: 0; top: 0; width: ${totalCh}ch; overflow: clip; white-space: pre; box-sizing: border-box; color: ${barColor}; background-color: ${bg}; font-style: normal; font-weight: normal; pointer-events: none; }`,
+    'border-spacing: 0',
+  ].join(' ');
+}

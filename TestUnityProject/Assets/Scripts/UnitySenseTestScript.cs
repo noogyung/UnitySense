@@ -129,5 +129,10 @@ namespace TestUnity.Gameplay
             base.OnGUI(materialEditor, properties);
         }
     }
+#else
+    public class TestCustomShaderGUI : MonoBehaviour
+    {
+        // Editor 전용 클래스이므로, 빌드 시 제거됨.
+    }   
 #endif
 }

@@ -103,6 +103,7 @@ export class RiderGitBlameProvider implements vscode.Disposable {
         if (e.affectsConfiguration('unitySense.gitBlame.showGutterColumn')) {
           this.editorAnnotateOverrides.clear();
         }
+        this.renderer.ensureWrapContinuationDecorationType();
         void this.refreshAllVisibleEditors().catch(() => {});
       }),
     );
