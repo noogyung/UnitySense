@@ -89,11 +89,7 @@ export class UnityCSharpDefinitionProvider
     document: vscode.TextDocument,
     position: vscode.Position,
   ): vscode.ProviderResult<vscode.Location> {
-    const nav = this.resolveUnityStringNavigationInternal(document, position, true);
-    if (nav?.kind === 'unity') {
-      void this.openUnityNavigationTarget(nav.targetPath, nav.label);
-      return undefined;
-    }
+    const nav = this.resolveUnityStringNavigationInternal(document, position, false);
     if (nav?.kind === 'location') {
       return nav.location;
     }
@@ -301,11 +297,19 @@ export function registerCSharpGoToDefinitionCommand(
 
     if (nav.kind === 'unity') {
       const openedInUnity = await provider.openUnityNavigationTarget(nav.targetPath, nav.label);
-      if (!openedInUnity) {
-        void vscode.window.showWarningMessage(
-          `[UnitySense] 실행 중인 Unity Editor와 통신할 수 없어 에셋 '${nav.label}'을(를) 열지 못했습니다. Unity Editor의 Visual Studio Editor 패키지 활성 상태를 확인해 주세요.`,
-        );
+      if (openedInUnity) {
+        return;
       }
+      void vscode.window.showWarningMessage(
+        `[UnitySense] 실행 중인 Unity Editor와 통신할 수 없어 에셋 '${nav.label}'을(를) 로컬 파일로 엽니다. Unity Editor의 Visual Studio Editor 패키지 활성 상태를 확인해 주세요.`,
+      );
+      const fallbackLoc =
+        (await provider.provideDefinition(editor.document, position)) ??
+        new vscode.Location(vscode.Uri.file(nav.targetPath), new vscode.Position(0, 0));
+      const fallbackDoc = await vscode.workspace.openTextDocument(fallbackLoc.uri);
+      await vscode.window.showTextDocument(fallbackDoc, {
+        selection: fallbackLoc.range,
+      });
       return;
     }
 
