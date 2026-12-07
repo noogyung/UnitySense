@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as vscode from 'vscode';
+import { normalizePathKey } from '../../../unity-core/src/vfs/virtualPathResolver.ts';
 import {
   parseUnityShaderLog,
   UnityShaderLogDiagnosticsProvider,
@@ -62,7 +63,7 @@ describe('UnityShaderLogDiagnosticsProvider', () => {
 
     const index = parseUnityShaderLog(logContent, root);
     const shaderPath = path.join(root, 'Assets', 'Shaders', 'TestGui.shader');
-    const byFile = index.byFilePath.get(path.resolve(shaderPath).toLowerCase()) ?? [];
+    const byFile = index.byFilePath.get(normalizePathKey(shaderPath)) ?? [];
     expect(byFile.length).toBe(1);
     expect(byFile[0].severity).toBe('error');
     expect(byFile[0].line).toBe(17);
@@ -89,7 +90,7 @@ describe('UnityShaderLogDiagnosticsProvider', () => {
 
     const index = parseUnityShaderLog(logContent, root);
     const shaderPath = path.join(root, 'Assets', 'Shaders', 'TestGui.shader');
-    const active = index.byFilePath.get(path.resolve(shaderPath).toLowerCase()) ?? [];
+    const active = index.byFilePath.get(normalizePathKey(shaderPath)) ?? [];
     expect(active.length).toBe(1);
     expect(active[0].severity).toBe('warning');
     expect(active[0].line).toBe(11);

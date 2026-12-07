@@ -99,7 +99,14 @@ export function collectCSharpProjectDefines(projectRoot: string, filePath?: stri
     const entries = fs.readdirSync(projectRoot, { withFileTypes: true });
     const csprojFiles = entries
       .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.csproj'))
-      .map((e) => path.join(projectRoot, e.name));
+      .map((e) => path.join(projectRoot, e.name))
+      // Sort deterministically (non-Player assemblies before *.Player.csproj) because readdirSync order varies on Linux/macOS.
+      .sort((a, b) => {
+        const aPlayer = /\.player\.csproj$/i.test(a) ? 1 : 0;
+        const bPlayer = /\.player\.csproj$/i.test(b) ? 1 : 0;
+        if (aPlayer !== bPlayer) return aPlayer - bPlayer;
+        return path.basename(a).localeCompare(path.basename(b));
+      });
 
     let matchedCsprojContent: string | null = null;
     if (filePath) {
