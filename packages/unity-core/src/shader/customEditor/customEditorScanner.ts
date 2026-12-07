@@ -216,6 +216,23 @@ export function extractCustomEditorNames(shaderText: string): string[] {
 }
 
 /**
+ * Returns the 0-based line text without splitting the entire document, used for O(1) F12 pre-checks.
+ */
+function sliceLineAt(text: string, targetLine: number): string {
+  if (targetLine < 0) return '';
+  let line = 0;
+  let start = 0;
+  while (line < targetLine) {
+    const nl = text.indexOf('\n', start);
+    if (nl < 0) return '';
+    start = nl + 1;
+    line++;
+  }
+  const end = text.indexOf('\n', start);
+  return end < 0 ? text.slice(start) : text.slice(start, end);
+}
+
+/**
  * Find CustomEditor or CustomEditorForRenderPipeline directive at the given 0-based cursor position.
  */
 export function findCustomEditorAtPosition(
@@ -223,6 +240,10 @@ export function findCustomEditorAtPosition(
   line: number,
   character: number,
 ): CustomEditorDirective | null {
+  // Fast-path: avoid 4x full-document comment/HLSL stripping on regular HLSL F12 / Ctrl+Click
+  if (!/\bCustomEditor(?:ForRenderPipeline)?\b/i.test(sliceLineAt(shaderText, line))) {
+    return null;
+  }
   for (const dir of extractCustomEditorDirectivesWithSpan(shaderText)) {
     if (
       dir.line === line &&

@@ -20,6 +20,7 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
   private readonly heatStripDecorationType: vscode.TextEditorDecorationType;
   private readonly firstCharMarkerDecorationType: vscode.TextEditorDecorationType;
   private wrapContinuationDecorationType: vscode.TextEditorDecorationType;
+  private wrapGutterMaskDecorationType: vscode.TextEditorDecorationType;
   private wrapContinuationSpecKey = '';
   private readonly inlineDecorationType: vscode.TextEditorDecorationType;
   private readonly statusBarItem: vscode.StatusBarItem | undefined;
@@ -51,10 +52,12 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
       textDecoration: 'none',
     });
     this.wrapContinuationDecorationType = this.createWrapContinuationType();
+    this.wrapGutterMaskDecorationType = this.createWrapGutterMaskType();
     this.inlineDecorationType = vscode.window.createTextEditorDecorationType({
       after: {
         fontStyle: 'italic',
         margin: '0 0 0 24px',
+        textDecoration: 'none; position: absolute; white-space: nowrap;',
       },
     });
   }
@@ -89,19 +92,37 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
     });
   }
 
+  private createWrapGutterMaskType(): vscode.TextEditorDecorationType {
+    const spec = this.computeWrapSpecKey();
+    const totalCh = spec.columnWidth + (spec.hideAccentBar ? 2 : 3);
+    const ThemeColorCtor = (vscode as unknown as { ThemeColor?: new (id: string) => vscode.ThemeColor }).ThemeColor;
+    // isWholeLine renders in .view-overlays at opacity 1, unaffected by inactive #if opacity: 0.45.
+    return vscode.window.createTextEditorDecorationType({
+      isWholeLine: true,
+      borderStyle: 'solid',
+      borderWidth: `0 0 0 calc(${totalCh}ch + 12px)`,
+      borderColor: typeof ThemeColorCtor === 'function' ? new ThemeColorCtor('editor.background') : 'var(--vscode-editor-background)',
+    });
+  }
+
   public ensureWrapContinuationDecorationType(): void {
     const spec = this.computeWrapSpecKey();
     if (spec.key === this.wrapContinuationSpecKey) return;
 
     const prevType = this.wrapContinuationDecorationType;
+    const prevMask = this.wrapGutterMaskDecorationType;
     for (const editor of vscode.window.visibleTextEditors) {
       editor.setDecorations?.(prevType, []);
+      editor.setDecorations?.(prevMask, []);
     }
     if (vscode.window.activeTextEditor) {
       vscode.window.activeTextEditor.setDecorations?.(prevType, []);
+      vscode.window.activeTextEditor.setDecorations?.(prevMask, []);
     }
     prevType.dispose();
+    prevMask.dispose();
     this.wrapContinuationDecorationType = this.createWrapContinuationType();
+    this.wrapGutterMaskDecorationType = this.createWrapGutterMaskType();
   }
 
   public clearGutterDecorations(editor: vscode.TextEditor): void {
@@ -109,6 +130,7 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
     editor.setDecorations?.(this.heatStripDecorationType, []);
     editor.setDecorations?.(this.firstCharMarkerDecorationType, []);
     editor.setDecorations?.(this.wrapContinuationDecorationType, []);
+    editor.setDecorations?.(this.wrapGutterMaskDecorationType, []);
   }
 
   public clearInlineDecorations(editor: vscode.TextEditor): void {
@@ -139,10 +161,14 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
     const nowMs = Date.now();
     const columnDecorations: vscode.DecorationOptions[] = [];
     const stripDecorations: vscode.DecorationOptions[] = [];
+    const alignWrappedRows = this.config.getWrapContinuationMode() === 'align';
     const firstCharRanges: vscode.Range[] = [];
     const wrapContinuationRanges: vscode.Range[] = [];
+    const wrapMaskRanges: vscode.Range[] = [];
 
-    this.ensureWrapContinuationDecorationType();
+    if (alignWrappedRows) {
+      this.ensureWrapContinuationDecorationType();
+    }
 
     const visibleRanges = Array.isArray(editor.visibleRanges) ? editor.visibleRanges : [];
     const lineRanges: Array<{ start: number; end: number }> =
@@ -217,18 +243,22 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
           });
         }
 
-        const lineLen = editor.document.lineAt(lineIdx).text.length;
-        if (lineLen >= 2) {
-          firstCharRanges.push(new vscode.Range(lineIdx, 0, lineIdx, 1));
-          wrapContinuationRanges.push(new vscode.Range(lineIdx, 1, lineIdx, lineLen));
+        if (alignWrappedRows) {
+          const lineLen = editor.document.lineAt(lineIdx).text.length;
+          if (lineLen >= 2) {
+            firstCharRanges.push(new vscode.Range(lineIdx, 0, lineIdx, 1));
+            wrapContinuationRanges.push(new vscode.Range(lineIdx, 1, lineIdx, lineLen));
+            wrapMaskRanges.push(new vscode.Range(lineIdx, 0, lineIdx, 0));
+          }
         }
       }
     }
 
     editor.setDecorations?.(this.gutterDecorationType, columnDecorations);
     editor.setDecorations?.(this.heatStripDecorationType, stripDecorations);
-    editor.setDecorations?.(this.firstCharMarkerDecorationType, firstCharRanges);
-    editor.setDecorations?.(this.wrapContinuationDecorationType, wrapContinuationRanges);
+    editor.setDecorations?.(this.firstCharMarkerDecorationType, alignWrappedRows ? firstCharRanges : []);
+    editor.setDecorations?.(this.wrapContinuationDecorationType, alignWrappedRows ? wrapContinuationRanges : []);
+    editor.setDecorations?.(this.wrapGutterMaskDecorationType, alignWrappedRows ? wrapMaskRanges : []);
   }
 
   public applyInlineCurrentLine(
@@ -321,8 +351,9 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
     md.appendMarkdown(
       `\`${info.commit.shortSha}\` — **${info.commit.author}**${emailPart} (${dateStr})\n\n`,
     );
-    if (info.commit.summary) {
-      md.appendMarkdown(`${info.commit.summary}\n\n`);
+    const summary = info.commit.summary?.trim();
+    if (summary) {
+      md.appendMarkdown(`${summary}\n\n`);
     }
     md.appendMarkdown(
       `[커밋 해시 복사 (GitFork 검색용)](command:unitySense.copyBlameCommitHash?${copyArgs})`,
@@ -408,6 +439,7 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
     this.heatStripDecorationType.dispose();
     this.firstCharMarkerDecorationType.dispose();
     this.wrapContinuationDecorationType.dispose();
+    this.wrapGutterMaskDecorationType.dispose();
     this.inlineDecorationType.dispose();
     this.statusBarItem?.dispose();
   }

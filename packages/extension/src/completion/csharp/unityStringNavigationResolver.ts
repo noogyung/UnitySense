@@ -206,8 +206,21 @@ export function resolveUnityStringNavigationPure(
 
   // 5. UI Toolkit .Q<T>("...") / .Query("...")
   if (/\.(?:Q|Query)(?:<[^>]+>)?\s*\(\s*(?:(?:name|className)\s*:\s*)?$/.test(windowLines)) {
-    const elems = params.getUiToolkitElements?.() ?? [];
-    const matchEl = elems.find((el) => el.name === target || el.className === target);
+    const allElems = params.getUiToolkitElements?.() ?? [];
+    const workspaceElems = allElems.filter(
+      (el) => !/[\\/](?:Library[\\/])?PackageCache[\\/]/i.test(el.assetPath),
+    );
+    const elems = workspaceElems.length > 0 ? workspaceElems : allElems;
+    const preferClass = /\bclassName\s*:\s*$/.test(windowLines);
+    const isUxml = (el: UiToolkitElementRef) => el.assetPath.toLowerCase().endsWith('.uxml');
+    const matchEl =
+      (preferClass
+        ? elems.find((el) => el.className === target && isUxml(el)) ??
+          elems.find((el) => el.className === target)
+        : elems.find((el) => el.name === target && isUxml(el)) ??
+          elems.find((el) => el.name === target) ??
+          elems.find((el) => el.className === target && isUxml(el)) ??
+          elems.find((el) => el.className === target));
     if (matchEl && fs.existsSync(matchEl.assetPath)) {
       return {
         kind: 'location',

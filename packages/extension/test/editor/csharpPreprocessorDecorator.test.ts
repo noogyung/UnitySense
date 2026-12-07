@@ -8,6 +8,7 @@ import {
   collectCSharpProjectDefines,
   CSharpInactiveBranchDecorator,
   evaluateCSharpInactiveRanges,
+  extractRoslynExcludedCodeRanges,
   getInactiveTokenColors,
   isLineInInactiveCSharpBranch,
   tokenizeInactiveCSharpLines,
@@ -290,5 +291,79 @@ describe('csharpPreprocessorDecorator', () => {
       '}',
     ].join('\n');
     assert.deepEqual(evaluateCSharpInactiveRanges(codeWithStringDirectives), []);
+  });
+
+  it('reconciles inactive ranges with Roslyn excludedCode semantic tokens when Player.csproj is active', async () => {
+    const noExcludedLegend = { tokenTypes: ['keyword', 'class'], tokenModifiers: [] } as unknown as vscode.SemanticTokensLegend;
+    assert.equal(
+      extractRoslynExcludedCodeRanges(noExcludedLegend, { data: new Uint32Array([0, 0, 5, 0, 0]) } as vscode.SemanticTokens),
+      null,
+    );
+
+    const roslynLegend = { tokenTypes: ['keyword', 'excludedCode'], tokenModifiers: [] } as unknown as vscode.SemanticTokensLegend;
+    const encoded = new Uint32Array([
+      1, 0, 10, 1, 0,
+      1, 0, 10, 1, 0,
+      2, 0, 5, 0, 0,
+    ]);
+    assert.deepEqual(
+      extractRoslynExcludedCodeRanges(roslynLegend, { data: encoded } as vscode.SemanticTokens),
+      [{ startLine: 1, endLine: 2 }],
+    );
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'unitysense-roslyn-sync-'));
+    try {
+      fs.mkdirSync(path.join(tmpRoot, 'Assets', 'Scripts'), { recursive: true });
+      const csPath = path.join(tmpRoot, 'Assets', 'Scripts', 'EditorSplit.cs');
+      const csSource = [
+        '#if UNITY_EDITOR',
+        'public class EditorOnly {}',
+        '#else',
+        'public class PlayerFallback {}',
+        '#endif',
+      ].join('\n');
+      fs.writeFileSync(csPath, csSource, 'utf8');
+      fs.writeFileSync(
+        path.join(tmpRoot, 'Gameplay.csproj'),
+        '<Project><PropertyGroup><DefineConstants>UNITY_EDITOR</DefineConstants></PropertyGroup><ItemGroup><Compile Include="Assets\\Scripts\\EditorSplit.cs" /></ItemGroup></Project>',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpRoot, 'Gameplay.Player.csproj'),
+        '<Project><PropertyGroup><DefineConstants>UNITY_STANDALONE</DefineConstants></PropertyGroup><ItemGroup><Compile Include="Assets\\Scripts\\EditorSplit.cs" /></ItemGroup></Project>',
+        'utf8',
+      );
+
+      const legendCmd = vscode.commands.registerCommand('vscode.provideDocumentSemanticTokensLegend', () => roslynLegend);
+      const tokensCmd = vscode.commands.registerCommand('vscode.provideDocumentSemanticTokens', () => ({
+        data: new Uint32Array([1, 0, 26, 1, 0]),
+      }));
+
+      try {
+        const doc = vscode.__mock.createTextDocument(vscode.Uri.file(csPath), csSource, 'csharp');
+        let lastRanges: readonly vscode.Range[] = [];
+        const mockEditor = {
+          document: doc,
+          setDecorations: (_type: vscode.TextEditorDecorationType, ranges: readonly vscode.Range[]) => {
+            lastRanges = ranges;
+          },
+        } as unknown as vscode.TextEditor;
+
+        const decorator = new CSharpInactiveBranchDecorator(tmpRoot);
+        decorator.refreshEditor(mockEditor);
+        assert.equal(lastRanges[0]?.start.line, 3);
+
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(lastRanges.length, 1);
+        assert.equal(lastRanges[0].start.line, 1);
+        assert.equal(lastRanges[0].end.line, 1);
+        decorator.dispose();
+      } finally {
+        legendCmd.dispose();
+        tokensCmd.dispose();
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

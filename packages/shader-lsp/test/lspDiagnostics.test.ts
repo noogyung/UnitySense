@@ -11,25 +11,42 @@ import { createShaderLanguageServer } from '../src/server.ts';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, '../../..');
-const SAMPLE_PROJECT = path.join(REPO_ROOT, 'test-fixtures', 'SampleUnityProject');
-const SAMPLE_EDITOR = path.join(REPO_ROOT, 'test-fixtures', 'SampleEditor');
+const TEMP_DIAG_ROOT = path.join(REPO_ROOT, 'test-output', 'lsp-diagnostics-temp');
 
-function createSampleContext(): UnityProjectContext {
+/**
+ * Creates a self-contained Unity project fixture for shader-lsp diagnostics tests
+ * and seeds it with the real FeatureTestLit.shader & TestCommon.hlsl from TestUnityProject.
+ */
+function createIsolatedDiagContext(): UnityProjectContext {
+  const projectRoot = path.join(
+    TEMP_DIAG_ROOT,
+    `proj-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+  );
+  const realShadersDir = path.join(REPO_ROOT, 'TestUnityProject', 'Assets', 'Shaders');
+  fs.mkdirSync(path.join(projectRoot, 'Assets', 'Shaders', 'Include'), { recursive: true });
+  fs.mkdirSync(path.join(projectRoot, 'ProjectSettings'), { recursive: true });
+  fs.mkdirSync(path.join(projectRoot, 'Packages'), { recursive: true });
+  fs.writeFileSync(path.join(projectRoot, 'ProjectSettings', 'ProjectVersion.txt'), 'm_EditorVersion: 6000.0.23f1\n');
+  fs.writeFileSync(path.join(projectRoot, 'Packages', 'manifest.json'), '{"dependencies":{}}\n');
+  fs.writeFileSync(path.join(projectRoot, 'Packages', 'packages-lock.json'), '{"dependencies":{}}\n');
+  fs.copyFileSync(
+    path.join(realShadersDir, 'Include', 'TestCommon.hlsl'),
+    path.join(projectRoot, 'Assets', 'Shaders', 'Include', 'TestCommon.hlsl'),
+  );
+  fs.copyFileSync(
+    path.join(realShadersDir, 'FeatureTestLit.shader'),
+    path.join(projectRoot, 'Assets', 'Shaders', 'FeatureTestLit.shader'),
+  );
+
   return {
-    projectRoot: SAMPLE_PROJECT,
+    projectRoot,
     editorVersion: '6000.0.23f1',
-    editorInstallPath: SAMPLE_EDITOR,
-    cgIncludesPath: path.join(SAMPLE_EDITOR, 'Data', 'CGIncludes'),
-    builtInPackagesPath: path.join(
-      SAMPLE_EDITOR,
-      'Data',
-      'Resources',
-      'PackageManager',
-      'BuiltInPackages',
-    ),
-    manifestPath: path.join(SAMPLE_PROJECT, 'Packages', 'manifest.json'),
-    packagesLockPath: path.join(SAMPLE_PROJECT, 'Packages', 'packages-lock.json'),
-    cacheDir: path.join(SAMPLE_PROJECT, 'Library', 'UnityBrainCache'),
+    editorInstallPath: null,
+    cgIncludesPath: null,
+    builtInPackagesPath: null,
+    manifestPath: path.join(projectRoot, 'Packages', 'manifest.json'),
+    packagesLockPath: path.join(projectRoot, 'Packages', 'packages-lock.json'),
+    cacheDir: path.join(projectRoot, 'Library', 'UnityBrainCache'),
   };
 }
 
@@ -45,9 +62,13 @@ describe('shader-lsp pre-reimport diagnostics', () => {
     while (cleanups.length > 0) {
       cleanups.pop()?.();
     }
+    if (fs.existsSync(TEMP_DIAG_ROOT)) {
+      fs.rmSync(TEMP_DIAG_ROOT, { recursive: true, force: true });
+    }
   });
 
   it('publishes pre-reimport ShaderLab property, render state, HLSL syntax, and include diagnostics over LSP', async () => {
+    const sampleCtx = createIsolatedDiagContext();
     const clientToServer = new PassThrough();
     const serverToClient = new PassThrough();
 
@@ -55,7 +76,7 @@ describe('shader-lsp pre-reimport diagnostics', () => {
       new StreamMessageReader(clientToServer),
       new StreamMessageWriter(serverToClient),
     );
-    const serverHandle = createShaderLanguageServer(serverConn, createSampleContext());
+    const serverHandle = createShaderLanguageServer(serverConn, sampleCtx);
 
     const clientConn = createMessageConnection(
       new StreamMessageReader(serverToClient),
@@ -76,12 +97,12 @@ describe('shader-lsp pre-reimport diagnostics', () => {
 
     await clientConn.sendRequest('initialize', {
       processId: process.pid,
-      rootUri: pathToFileURL(SAMPLE_PROJECT).toString(),
+      rootUri: pathToFileURL(sampleCtx.projectRoot).toString(),
       capabilities: {},
-      initializationOptions: { unityContext: createSampleContext() },
+      initializationOptions: { unityContext: sampleCtx },
     });
 
-    const shaderPath = path.join(SAMPLE_PROJECT, 'Assets', 'Shaders', 'DiagTestVirtual.shader');
+    const shaderPath = path.join(sampleCtx.projectRoot, 'Assets', 'Shaders', 'DiagTestVirtual.shader');
     const shaderUri = pathToFileURL(shaderPath).toString();
     const brokenShader = [
       'Shader "UnityBrain/DiagTest"',
@@ -135,8 +156,8 @@ describe('shader-lsp pre-reimport diagnostics', () => {
     // HLSL syntax error (missing semicolon or missing #pragma vertex)
     expect(latest.diagnostics.some((d) => d.range.start.line >= 11)).toBe(true);
 
-    // Verify clean shader clears diagnostics on didChange
-    const cleanShaderPath = path.join(SAMPLE_PROJECT, 'Assets', 'Shaders', 'TestLit.shader');
+    // Verify clean real shader from TestUnityProject clears diagnostics on didChange
+    const cleanShaderPath = path.join(sampleCtx.projectRoot, 'Assets', 'Shaders', 'FeatureTestLit.shader');
     const cleanText = fs.readFileSync(cleanShaderPath, 'utf8');
     const beforeClear = published.length;
     await clientConn.sendNotification('textDocument/didChange', {

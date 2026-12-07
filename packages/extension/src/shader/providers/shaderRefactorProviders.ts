@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import * as vscode from 'vscode';
+import { findCustomEditorPropertyOccurrences } from '../../../../unity-core/src/shader/customEditor/customEditorMatcher.ts';
 import {
   extractMemberChainExpression,
   type IncludeDependencyGraph,
@@ -155,6 +156,7 @@ function collectCrossFileOccurrences(
   word: string,
   shaderGraph: IncludeDependencyGraph,
   position: vscode.Position,
+  includeCustomEditorRefs = false,
 ): Array<{ uri: vscode.Uri; filePath: string; line: number; col: number }> {
   const uriStr = doc.uri.toString();
   const entryKey = normalizePathKey(uriStr);
@@ -300,6 +302,28 @@ function collectCrossFileOccurrences(
       });
     }
   }
+
+  // Include connected C# CustomEditor property usages for Shift+F12 (never for Rename).
+  if (includeCustomEditorRefs && isShaderFile && isShaderLabProp) {
+    const seenOcc = new Set(results.map((r) => `${normalizePathKey(r.filePath)}:${r.line}:${r.col}`));
+    const customRefs = findCustomEditorPropertyOccurrences(
+      shaderGraph.getResolver(),
+      doc.getText(),
+      entryNorm,
+      word,
+    );
+    for (const ref of customRefs) {
+      const occKey = `${normalizePathKey(ref.filePath)}:${ref.line}:${ref.col}`;
+      if (seenOcc.has(occKey)) continue;
+      seenOcc.add(occKey);
+      results.push({
+        uri: vscode.Uri.file(ref.filePath),
+        filePath: ref.filePath,
+        line: ref.line,
+        col: ref.col,
+      });
+    }
+  }
   return results;
 }
 
@@ -312,7 +336,7 @@ export class ShaderReferenceProvider {
     const word = doc.getText(wordRange);
     if (!word || SHADER_KEYWORDS_SKIP.has(word)) return [];
 
-    return collectCrossFileOccurrences(doc, word, this.shaderGraph, position).map(
+    return collectCrossFileOccurrences(doc, word, this.shaderGraph, position, true).map(
       (occ) =>
         new vscode.Location(occ.uri, new vscode.Range(occ.line, occ.col, occ.line, occ.col + word.length)),
     );

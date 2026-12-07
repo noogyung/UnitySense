@@ -5,6 +5,7 @@ import {
   type UnityVirtualPathResolver,
 } from '../../vfs/virtualPathResolver.ts';
 import {
+  getCsFileIndexProvider,
   getResolverProjectRoot,
   type ProjectCustomEditorCache,
 } from './customEditorCache.ts';
@@ -30,6 +31,19 @@ export function collectCsFilesInRoot(rootDir: string, cache: ProjectCustomEditor
   const cached = cache.rootFilesCache.get(rootKey);
   if (cached) {
     return cached;
+  }
+
+  // Prefer externally pre-warmed `.cs` index when available to avoid synchronous disk crawling.
+  const externalFiles = getCsFileIndexProvider()?.getCachedCsFiles(rootDir);
+  if (externalFiles) {
+    const prioritized = [...externalFiles].sort((a, b) => {
+      const aEditor = /[\\/]Editor[\\/]/i.test(a) ? 0 : 1;
+      const bEditor = /[\\/]Editor[\\/]/i.test(b) ? 0 : 1;
+      if (aEditor !== bEditor) return aEditor - bEditor;
+      return a.localeCompare(b);
+    });
+    cache.rootFilesCache.set(rootKey, prioritized);
+    return prioritized;
   }
 
   const results: string[] = [];

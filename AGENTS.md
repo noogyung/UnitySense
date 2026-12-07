@@ -37,10 +37,14 @@
 6. **작업별 사용자 직접 검증 가이드 필수 첨부 (Mandatory User Verification Guide per Task)**
    * 모든 구현·수정 작업의 최종 응답에는 사용자가 VS Code / Unity 환경에서 직접 재현하고 확인할 수 있는 **수동 검증 절차(파일 경로, 입력 예시 코드, 기대 동작/출력, 실행 명령)**를 각 변경점마다 빠짐없이 포함한다.
 
-7. **개발 빌드(VSIX) 및 버전 변경 규칙 (Build on User Request Only, No Version Bumps)**
-   * 확장 번들 빌드(`node tools/cli.mjs build:extension` / `build`)와 개발용 VSIX 패키징(`node tools/cli.mjs package:vsix:dev`)은 **사용자가 빌드를 명시적으로 지시한 경우에만** 실행한다(사전 지시 없이 임의로 빌드하지 않는다).
+7. **개발 빌드(VSIX) 자동 실행 및 버전 변경 규칙 (Auto Dev Build on Code Changes, No Version Bumps)**
+   * 코드 변경으로 인해 빌드 반영이 필요한 경우, 사용자에게 별도 요청을 기다리지 않고 확장 번들 빌드(`node tools/cli.mjs build:extension`, C# 데몬 변경 시 `node tools/cli.mjs build`)와 개발용 VSIX 패키징(`node tools/cli.mjs package:vsix:dev`)을 자동으로 실행한다.
    * 루트 `package.json`과 `packages/extension/package.json`의 `version`은 **마지막 정식 릴리스 버전**을 유지하며, 테스트나 일반 작업을 이유로 **절대 올리지 않는다**. 변경사항은 `CHANGELOG.md`의 `## [Unreleased]` 섹션에 기록한다.
    * 버전 변경은 사용자가 정식 릴리스를 명시적으로 지시한 경우에만 `node tools/cli.mjs release:prepare <x.y.z>`로 수행하고, 릴리스 커밋(`release: vX.Y.Z`)과 태그(`vX.Y.Z`)를 함께 만든다. 절차는 `docs/PUBLISHING.md`를 따른다.
+
+8. **코드 변경 시 주석 작성 및 빌드 시점 문서 필수 동기화 (Code Comments & Build-Time Doc Sync)**
+   * 프로덕션·테스트·툴링 코드를 추가하거나 수정할 때는 핵심 동작 의도와 제약 조건을 설명하는 주석(JSDoc 또는 간결한 인라인 주석)을 기본으로 작성한다.
+   * 작업이 완료되어 빌드를 수행하는 시점에는 변경된 동작 및 검증 기준과 관련된 문서(`CHANGELOG.md`, `docs/FEATURE_MAP.md`, 해당 `docs/plans/*.md`, `README.md` 등)를 반드시 함께 업데이트한다.
 
 ---
 

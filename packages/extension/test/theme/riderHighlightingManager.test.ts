@@ -89,7 +89,7 @@ describe('RiderHighlightingManager', () => {
     assert.equal(appliedSemantic.rules?.['field:csharp'], '#65C3CC');
     assert.equal(appliedSemantic.rules?.['method:csharp'], '#3ACC9B');
     assert.equal(appliedSemantic.rules?.['punctuation:csharp'], '#BDBDBD');
-    assert.equal(appliedSemantic.rules?.['excludedCode:csharp'], undefined);
+    assert.equal(appliedSemantic.rules?.['excludedCode:csharp'], '#6E7681');
 
     const appliedTokens = vscode.__mock.configStore.get('editor.tokenColorCustomizations') as {
       textMateRules?: TextMateRule[];
@@ -172,20 +172,17 @@ describe('RiderHighlightingManager', () => {
     manager.dispose();
   });
 
-  it('cleans up stale flat-grey excludedCode:csharp=#6E7681 on overlay apply', async () => {
+  it('sets excludedCode:csharp=#6E7681 on overlay apply to prevent Dark+ meta.preprocessor blue fallback and removes it on toggle off', async () => {
     vscode.__mock.configStore.set('unitySense.csharp.riderHighlighting.enabled', true);
-    vscode.__mock.configStore.set('editor.semanticTokenColorCustomizations', {
-      enabled: true,
-      rules: {
-        'excludedCode:csharp': '#6E7681',
-      },
-    });
     const manager = new RiderHighlightingManager();
     await manager.initialize();
     const applied = vscode.__mock.configStore.get('editor.semanticTokenColorCustomizations') as {
       rules?: Record<string, unknown>;
     };
-    assert.equal(applied.rules?.['excludedCode:csharp'], undefined);
+    assert.equal(applied.rules?.['excludedCode:csharp'], '#6E7681');
+
+    await manager.toggle();
+    assert.equal(vscode.__mock.configStore.has('editor.semanticTokenColorCustomizations'), false);
     manager.dispose();
   });
 

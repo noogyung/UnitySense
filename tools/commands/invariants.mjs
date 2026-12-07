@@ -118,6 +118,8 @@ export function cmdVerifyInvariants() {
     path.join(ROOT, 'packages', 'extension', 'src', 'shader', 'keywords', 'shaderDirectiveContext.ts'),
     path.join(ROOT, 'packages', 'extension', 'src', 'codelens', 'csharpDeclarationParser.ts'),
     path.join(ROOT, 'packages', 'extension', 'src', 'codelens', 'codeLensFormatter.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'codelens', 'customInspectorParser.ts'),
+    path.join(ROOT, 'packages', 'extension', 'src', 'codelens', 'customInspectorIndex.ts'),
     path.join(ROOT, 'packages', 'extension', 'src', 'theme', 'riderTokenColorPalette.ts'),
     path.join(ROOT, 'packages', 'extension', 'src', 'theme', 'riderThemeDiff.ts'),
     path.join(ROOT, 'packages', 'extension', 'src', 'watchers', 'unityProjectSettingsParser.ts'),

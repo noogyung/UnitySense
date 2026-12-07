@@ -31,6 +31,32 @@ function isLineGuardedByUnityEditor(maskedLines: string[], targetLine: number): 
   return stack.some(Boolean);
 }
 
+/** Collects line indices belonging to Editor-only classes (`Editor`, `ShaderGUI`, etc.) so `UB1003` is suppressed per-class rather than file-wide. */
+export function computeEditorClassLineSet(activeMaskedText: string): Set<number> {
+  const editorLines = new Set<number>();
+  const globalRe = new RegExp(EDITOR_CLASS_RE.source, 'g');
+  let m: RegExpExecArray | null;
+  while ((m = globalRe.exec(activeMaskedText)) !== null) {
+    const startOffset = m.index;
+    const startLine = activeMaskedText.slice(0, startOffset).split(/\r?\n/).length - 1;
+    let braceIdx = activeMaskedText.indexOf('{', startOffset + m[0].length);
+    if (braceIdx < 0) continue;
+    let depth = 1;
+    let i = braceIdx + 1;
+    while (i < activeMaskedText.length && depth > 0) {
+      const ch = activeMaskedText[i];
+      if (ch === '{') depth++;
+      else if (ch === '}') depth--;
+      i++;
+    }
+    const endLine = activeMaskedText.slice(0, i).split(/\r?\n/).length - 1;
+    for (let ln = startLine; ln <= endLine; ln++) {
+      editorLines.add(ln);
+    }
+  }
+  return editorLines;
+}
+
 /**
  * Collects performance and assembly-placement diagnostics:
  * - UB1004: Editor-only class declared outside an Editor folder without `#if UNITY_EDITOR`
@@ -39,7 +65,7 @@ function isLineGuardedByUnityEditor(maskedLines: string[], targetLine: number): 
  */
 export function collectUnityPerformanceDiagnostics(ctx: CSharpDiagnosticContext): PureDiagnostic[] {
   const diags: PureDiagnostic[] = [];
-  const { fsPath, lines, maskedLines, activeMaskedText, isInEditorFolder, isEditorScript, roslynPerfLines } = ctx;
+  const { fsPath, lines, maskedLines, activeMaskedText, isInEditorFolder, roslynPerfLines } = ctx;
 
   // UB1004: Editor-only class outside Editor folder
   const editorClassMatch = EDITOR_CLASS_RE.exec(activeMaskedText);
@@ -99,11 +125,13 @@ export function collectUnityPerformanceDiagnostics(ctx: CSharpDiagnosticContext)
   }
 
   // UB1003: Uncached Shader / Animator string literal property names
-  if (!isEditorScript) {
+  if (!isInEditorFolder) {
+    const editorClassLines = computeEditorClassLineSet(activeMaskedText);
     const shaderOrAnimMethodRe =
       /\b(SetFloat|GetFloat|SetInt|GetInt|SetInteger|GetInteger|SetColor|GetColor|SetVector|GetVector|SetTexture|GetTexture|SetMatrix|GetMatrix|SetBuffer|SetBool|GetBool|SetTrigger|ResetTrigger)\s*\(\s*"([^"]+)"/g;
 
     for (let l = 0; l < lines.length; l++) {
+      if (editorClassLines.has(l)) continue;
       const rawLine = lines[l] ?? '';
       const mLine = maskedLines[l] ?? '';
       if (!rawLine.includes('"')) continue;

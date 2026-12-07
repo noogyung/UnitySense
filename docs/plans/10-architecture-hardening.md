@@ -2,7 +2,7 @@
 
 > **Date**: 2026-11-30  
 > **Branch**: `refactor/architecture-hardening` (branched from `master` `664603b`)  
-> **Status**: In Progress
+> **Status**: Completed (Verification & Test Fixture Hardening Complete)
 
 ---
 
@@ -42,13 +42,14 @@ Per the `vscode-extension-generate` skill (§1), external npm dependencies are a
   - `package.json`: add `menus.commandPalette` `when: "unitySense.isUnityProject"` to all 12 Unity-only commands; ensure `deactivate()` disposes fallback disposables.
 
 ### Phase B: Eliminate Split-Brain, Dead Code & God File (P1)
-- Remove dead `UnityBrain.Analyzers.dll` VSIX packaging and dead Roslyn `UB1001`/`UB1002` deduplication glue.
+- Remove dead `UnityBrain.Analyzers.dll` VSIX packaging (while retaining `Roslyn`/`TS` `UB1001`–`UB1002` line deduplication sync when an external Roslyn analyzer is active).
 - Promote `packages/shader-lsp/src/server.ts` to a real out-of-process LSP server connected via `packages/extension/src/features/shaderLspClient.ts` (with Windows `isMainEntry` case fix, `workspaceFolders` support, 200ms validation debounce, per-URI hover keywords, and built-in `.cginc` suppression).
 - Decompose `packages/extension/src/extension.ts` (1,395 lines) into `features/shaderFeature.ts`, `features/csharpFeature.ts`, `features/assetFeature.ts`, `features/ecosystemFeature.ts`; fix `asmdefDiagCollection` TDZ; debounce all `FileSystemWatcher` handlers.
 - Align contracts across `contracts/index.ts`, `schemas/daemon-rpc.schema.json`, and `RpcServer.cs`.
 
 ### Phase C: Async Workspace Indexer & Daemon Hardening (P2)
-- Introduce `WorkspaceFileIndex` (`packages/extension/src/core/workspaceFileIndex.ts`) to eliminate scattered synchronous full-workspace disk crawls, add symlink cycle detection, negative caching in `shaderCustomEditorResolver.ts`, single-pass symbol map in `collectUnifiedShaderDiagnostics`, lazy `ShaderExplorerProvider` variants, `keywordsByUri` eviction, and `diskCache` LRU cap.
+- Introduce `WorkspaceFileIndex` (`packages/extension/src/core/workspaceFileIndex.ts`) to eliminate scattered synchronous full-workspace disk crawls, add symlink cycle detection, negative caching in `shaderCustomEditorResolver.ts`, single-pass symbol map in `collectUnifiedShaderDiagnostics`, `keywordsByUri` eviction, and `diskCache` LRU cap.
+- Migrate all test suites from removed `test-fixtures/` to `TestUnityProject` and self-contained isolated fixtures, and run the full `node tools/cli.mjs test` suite in CI.
 - Harden `packages/unity-daemon`: fix `RpcServer.cs` framing desync, dispose `_writeLock`, add `usage/findByMethods` batch RPC, start `RpcServer.RunAsync` before initial indexing, preserve user `m_*` serialized fields and indented `m_Calls`/`m_Modifications` in `UnityYamlStreamParser.cs`, fix `_metaMap` torn reads and atomic cache writes in `BinaryIndexCache.cs`, default `UnityBrain.Daemon.csproj` to `net8.0`, and fix `UnityDaemonClient` `Promise.race` rejections/mass-kill cascade.
 
 ### Phase D: Parser & Static Analysis Accuracy Hardening (P3)

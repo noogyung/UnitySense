@@ -11,6 +11,9 @@ import {
   type CSharpInactiveRange,
 } from './preprocessor/csharpPreprocessorEvaluator.ts';
 import {
+  extractRoslynExcludedCodeRanges,
+} from './preprocessor/roslynExcludedCodeSync.ts';
+import {
   collectCSharpProjectDefines,
   invalidateCSharpProjectDefinesCache,
 } from './preprocessor/unityDefineResolver.ts';
@@ -18,6 +21,7 @@ import {
 export {
   collectCSharpProjectDefines,
   evaluateCSharpInactiveRanges,
+  extractRoslynExcludedCodeRanges,
   getInactiveTokenColors,
   invalidateCSharpProjectDefinesCache,
   isLineInInactiveCSharpBranch,
@@ -48,6 +52,8 @@ export class CSharpInactiveBranchDecorator implements vscode.Disposable {
     Record<CSharpInactiveTokenKind, vscode.TextEditorDecorationType>
   > = {};
   private readonly disposables: vscode.Disposable[] = [];
+  private readonly editorGenerations = new WeakMap<vscode.TextEditor, number>();
+  private readonly roslynRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private debounceTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
 
@@ -195,20 +201,20 @@ export class CSharpInactiveBranchDecorator implements vscode.Disposable {
     this.refreshEditor(vscode.window.activeTextEditor);
   }
 
-  public refreshEditor(editor: vscode.TextEditor | undefined): void {
-    if (this.disposed || !editor || !this.decorationType || typeof editor.setDecorations !== 'function') {
-      return;
+  private clearRoslynRetryTimer(uriKey: string): void {
+    const existing = this.roslynRetryTimers.get(uriKey);
+    if (existing) {
+      clearTimeout(existing);
+      this.roslynRetryTimers.delete(uriKey);
     }
-    if (!isCSharpDocument(editor.document)) {
-      editor.setDecorations(this.decorationType, []);
-      for (const decType of Object.values(this.tokenDecorationTypes)) {
-        if (decType) editor.setDecorations(decType, []);
-      }
-      return;
-    }
-    const text = editor.document.getText();
-    const projectDefines = collectCSharpProjectDefines(this.projectRoot, editor.document.fileName);
-    const inactiveRanges = evaluateCSharpInactiveRanges(text, projectDefines);
+  }
+
+  private applyInactiveRanges(
+    editor: vscode.TextEditor,
+    text: string,
+    inactiveRanges: readonly CSharpInactiveRange[],
+  ): void {
+    if (!this.decorationType || typeof editor.setDecorations !== 'function') return;
     const decorations = inactiveRanges.map((r) => {
       const endLine = Math.min(r.endLine, Math.max(0, editor.document.lineCount - 1));
       const endLineLen = editor.document.lineAt(endLine).text.length;
@@ -233,6 +239,72 @@ export class CSharpInactiveBranchDecorator implements vscode.Disposable {
     }
   }
 
+  private async syncWithRoslynExcludedCode(
+    editor: vscode.TextEditor,
+    gen: number,
+    allowRetry: boolean,
+  ): Promise<void> {
+    if (this.disposed || typeof vscode.commands?.executeCommand !== 'function') return;
+    let roslynRanges: CSharpInactiveRange[] | null = null;
+    try {
+      const legend = await vscode.commands.executeCommand<vscode.SemanticTokensLegend | undefined>(
+        'vscode.provideDocumentSemanticTokensLegend',
+        editor.document.uri,
+      );
+      if (this.disposed || this.editorGenerations.get(editor) !== gen) return;
+      const tokens = await vscode.commands.executeCommand<vscode.SemanticTokens | undefined>(
+        'vscode.provideDocumentSemanticTokens',
+        editor.document.uri,
+      );
+      roslynRanges = extractRoslynExcludedCodeRanges(legend, tokens);
+    } catch {
+      return;
+    }
+    if (this.disposed || this.editorGenerations.get(editor) !== gen) return;
+
+    if (roslynRanges !== null) {
+      this.applyInactiveRanges(editor, editor.document.getText(), roslynRanges);
+      return;
+    }
+
+    if (allowRetry) {
+      const uriKey = editor.document.uri.toString();
+      this.clearRoslynRetryTimer(uriKey);
+      this.roslynRetryTimers.set(
+        uriKey,
+        setTimeout(() => {
+          this.roslynRetryTimers.delete(uriKey);
+          void this.syncWithRoslynExcludedCode(editor, gen, false);
+        }, 1500),
+      );
+    }
+  }
+
+  public refreshEditor(editor: vscode.TextEditor | undefined): void {
+    if (this.disposed || !editor || !this.decorationType || typeof editor.setDecorations !== 'function') {
+      return;
+    }
+    const gen = (this.editorGenerations.get(editor) ?? 0) + 1;
+    this.editorGenerations.set(editor, gen);
+    this.clearRoslynRetryTimer(editor.document.uri.toString());
+
+    if (!isCSharpDocument(editor.document)) {
+      editor.setDecorations(this.decorationType, []);
+      for (const decType of Object.values(this.tokenDecorationTypes)) {
+        if (decType) editor.setDecorations(decType, []);
+      }
+      return;
+    }
+    const text = editor.document.getText();
+    const projectDefines = collectCSharpProjectDefines(this.projectRoot, editor.document.fileName);
+    const inactiveRanges = evaluateCSharpInactiveRanges(text, projectDefines);
+    this.applyInactiveRanges(editor, text, inactiveRanges);
+
+    if (typeof vscode.commands?.executeCommand === 'function') {
+      void this.syncWithRoslynExcludedCode(editor, gen, true);
+    }
+  }
+
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -240,6 +312,10 @@ export class CSharpInactiveBranchDecorator implements vscode.Disposable {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = undefined;
     }
+    for (const timer of this.roslynRetryTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.roslynRetryTimers.clear();
     this.disposeTokenDecorationTypes();
     while (this.disposables.length > 0) {
       this.disposables.pop()?.dispose();

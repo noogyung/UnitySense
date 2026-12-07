@@ -394,33 +394,4 @@ export function provideGeneralHlslCompletions(
   return items;
 }
 
-export function applyMidWordReplacementEdits(
-  items: CompletionItem[],
-  currentLineText: string,
-  linePrefix: string,
-  position: Position,
-): void {
-  if (/^\s*#\s*include(?:_with_pragmas)?\s*["<][^">]*$/.test(linePrefix)) return;
-  let wordStart = position.character;
-  while (wordStart > 0 && /[A-Za-z0-9_]/.test(currentLineText[wordStart - 1])) {
-    wordStart--;
-  }
-  let wordEnd = position.character;
-  while (wordEnd < currentLineText.length && /[A-Za-z0-9_]/.test(currentLineText[wordEnd])) {
-    wordEnd++;
-  }
-  const hasTrailingParen = currentLineText[wordEnd] === '(';
-  if (wordEnd > position.character || hasTrailingParen) {
-    const replaceRange = {
-      start: { line: position.line, character: wordStart },
-      end: { line: position.line, character: wordEnd },
-    };
-    for (const item of items) {
-      let newText = item.insertText ?? item.label;
-      if (hasTrailingParen && newText.includes('(') && newText.endsWith(')')) {
-        newText = item.label;
-      }
-      item.textEdit = { range: replaceRange, newText };
-    }
-  }
-}
+export { applyMidWordReplacementEdits } from './shaderMidWordEditHelper.ts';

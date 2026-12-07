@@ -23,6 +23,7 @@ export interface GitBlameInlineFormatOptions {
   authorDisplay?: GitBlameAuthorDisplay;
   inlineFormat?: string;
   nowMs?: number;
+  maxSummaryWidth?: number;
 }
 
 export const DEFAULT_BLAME_DATE_FORMAT = 'YY-MM-DD';
@@ -30,6 +31,7 @@ export const DEFAULT_BLAME_AUTHOR_DISPLAY: GitBlameAuthorDisplay = 'name';
 export const DEFAULT_BLAME_COLUMN_FORMAT = '${date}  ${author}';
 export const DEFAULT_BLAME_COLUMN_WIDTH = 20;
 export const DEFAULT_BLAME_INLINE_FORMAT = '${author} - ${date} - ${summary}';
+export const DEFAULT_BLAME_INLINE_SUMMARY_MAX_WIDTH = 64;
 
 const DATE_TOKEN_RE = /YYYY|YY|MM|M|DD|D|HH|H|mm|m|ss|s/g;
 
@@ -300,7 +302,13 @@ export function formatBlameInlineText(
   const nameStr = info.commit.author || 'Unknown';
   const emailStr = info.commit.authorMail.trim().replace(/^<|>$/g, '') || nameStr;
   const emailUserStr = extractEmailLocalPart(emailStr) || nameStr;
-  const summaryStr = info.commit.summary || '';
+  const maxSummaryWidth =
+    typeof opts.maxSummaryWidth === 'number' &&
+    Number.isFinite(opts.maxSummaryWidth) &&
+    opts.maxSummaryWidth > 0
+      ? Math.round(opts.maxSummaryWidth)
+      : DEFAULT_BLAME_INLINE_SUMMARY_MAX_WIDTH;
+  const summaryStr = truncateDisplayWidth(info.commit.summary || '', maxSummaryWidth);
 
   let rendered = template.replace(
     /\$\{(date|author|name|email|emailUser|hash|summary)\}/g,
@@ -367,7 +375,15 @@ export function computeHeatBackgroundColor(
   return 'rgba(148, 163, 184, 0.04)';
 }
 
-/** Builds CSS for soft-wrapped continuation rows (Visual Row 2+) so wrapped lines align past the blame column. */
+/**
+ * Builds CSS for soft-wrapped continuation rows (Visual Row 2+) so wrapped lines align past the blame column.
+ *
+ * Uses valid opaque `background-color: var(--vscode-editor-background)` + `background-image: linear-gradient(...)`
+ * and `border-right: 12px solid var(--vscode-editor-background)` to mask Monaco's `.selected-text` overlay
+ * from bleeding into the left Git Blame column and 12px gutter gap.
+ * Note: Monaco's JS hit-testing on Visual Row 2+ still starts at column 0; users needing exact
+ * wrapped-line cursor/drag coordinates can switch `unitySense.gitBlame.wrapContinuationMode` to `'native'`.
+ */
 export function buildWrapContinuationCss(
   columnWidth: number,
   hideAccentBar: boolean,
@@ -385,7 +401,7 @@ export function buildWrapContinuationCss(
   return [
     'none;',
     `&:not([class*="ced-"] ~ &) { margin-left: calc(${totalCh}ch + 12px); }`,
-    `&:not([class*="ced-"] ~ &)::before { content: "${spacerPad}${barGlyph}"; position: absolute; left: 0; top: 0; width: ${totalCh}ch; overflow: clip; white-space: pre; box-sizing: border-box; color: ${barColor}; background-color: ${bg}; font-style: normal; font-weight: normal; pointer-events: none; }`,
+    `&:not([class*="ced-"] ~ &)::before { content: "${spacerPad}${barGlyph}"; position: absolute; left: 0; top: 0; width: ${totalCh}ch; height: 100%; overflow: clip; white-space: pre; box-sizing: content-box; border-right: 12px solid var(--vscode-editor-background); color: ${barColor}; background-color: var(--vscode-editor-background); background-image: linear-gradient(${bg}, ${bg}); font-style: normal; font-weight: normal; user-select: none; pointer-events: none; z-index: 1; }`,
     'border-spacing: 0',
   ].join(' ');
 }

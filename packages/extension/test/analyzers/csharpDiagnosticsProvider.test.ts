@@ -404,4 +404,31 @@ describe('collectUnityCSharpDiagnostics', () => {
     const ub1004Lines = diags.filter((d) => d.code === 'UB1004').map((d) => d.range.start.line);
     expect(ub1004Lines).toContain(26);
   });
+
+  it('emits UB1003 in MonoBehaviour even when a ShaderGUI class exists in the same file, while suppressing inside ShaderGUI', async () => {
+    const code = [
+      'using UnityEngine;',
+      'public class RuntimeMover : MonoBehaviour {',
+      '  void Update() {',
+      '    _animator.SetFloat("Speed", 1f);',
+      '  }',
+      '}',
+      '#if UNITY_EDITOR',
+      'public class MyShaderGUI : UnityEditor.ShaderGUI {',
+      '  void DrawProps() {',
+      '    _material.SetFloat("_Gloss", 0.5f);',
+      '  }',
+      '}',
+      '#endif',
+    ].join('\n');
+    const doc = vscode.__mock.createTextDocument(
+      vscode.Uri.file('D:/Proj/Assets/Scripts/MixedEditorFile.cs'),
+      code,
+      'csharp',
+    );
+    const diags = await collectUnityCSharpDiagnostics(doc, makeCache());
+    const ub1003Lines = diags.filter((d) => d.code === 'UB1003').map((d) => d.range.start.line);
+    expect(ub1003Lines).toContain(3);
+    expect(ub1003Lines).not.toContain(9);
+  });
 });

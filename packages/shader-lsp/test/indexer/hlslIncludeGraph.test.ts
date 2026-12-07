@@ -8,7 +8,6 @@ import { parseHlslSymbols } from '../../src/indexer/hlslSymbolTable.ts';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, '../../../..');
-const SAMPLE_EDITOR = path.join(REPO_ROOT, 'test-fixtures', 'SampleEditor');
 const TEMP_GRAPH_DIR = path.join(REPO_ROOT, 'test-output', 'include-graph-test');
 
 function createIsolatedGraphProject(): string {
@@ -91,15 +90,9 @@ function createGraphContext(projectRoot: string): UnityProjectContext {
   return {
     projectRoot,
     editorVersion: '6000.0.23f1',
-    editorInstallPath: SAMPLE_EDITOR,
-    cgIncludesPath: path.join(SAMPLE_EDITOR, 'Data', 'CGIncludes'),
-    builtInPackagesPath: path.join(
-      SAMPLE_EDITOR,
-      'Data',
-      'Resources',
-      'PackageManager',
-      'BuiltInPackages',
-    ),
+    editorInstallPath: null,
+    cgIncludesPath: null,
+    builtInPackagesPath: null,
     manifestPath: path.join(projectRoot, 'Packages', 'manifest.json'),
     packagesLockPath: path.join(projectRoot, 'Packages', 'packages-lock.json'),
     cacheDir: path.join(projectRoot, 'Library', 'UnityBrainCache'),

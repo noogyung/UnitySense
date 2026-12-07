@@ -47,6 +47,26 @@ export interface ProjectCustomEditorCache {
   rootFilesCache: Map<string, string[]>;
 }
 
+/**
+ * Dependency-inversion interface allowing the Extension Host to supply a pre-warmed
+ * `.cs` file list so `unity-core` avoids synchronous directory crawls on large PackageCache trees.
+ */
+export interface ICsFileIndexProvider {
+  getCachedCsFiles(rootDir: string): readonly string[] | null;
+}
+
+let csFileIndexProvider: ICsFileIndexProvider | null = null;
+
+/** Registers (or clears with `null`) the external `.cs` file index provider. */
+export function setCsFileIndexProvider(provider: ICsFileIndexProvider | null): void {
+  csFileIndexProvider = provider;
+}
+
+/** Returns the currently registered external `.cs` file index provider, if any. */
+export function getCsFileIndexProvider(): ICsFileIndexProvider | null {
+  return csFileIndexProvider;
+}
+
 const BUILTIN_COMPILED_SHADER_GUIS = new Set([
   'StandardShaderGUI',
   'StandardParticlesShaderGUI',

@@ -223,14 +223,13 @@ export class UnityStringCompletionProvider implements vscode.CompletionItemProvi
         const methods = extractCSharpClassMethods(fullDocumentText);
         for (const method of methods) {
           const isCoroutine = method.returnType.includes('IEnumerator');
+          if (contextKind === 'coroutine' && !isCoroutine) {
+            continue;
+          }
           const item = new vscode.CompletionItem(method.name, vscode.CompletionItemKind.Method);
           item.detail = `[UnitySense] ${method.className} 메서드 (${method.returnType})`;
           item.documentation = `[UnitySense] ${method.className} 클래스에 선언된 메서드입니다.`;
-          if (contextKind === 'coroutine') {
-            item.sortText = isCoroutine ? `0_${method.name}` : `1_${method.name}`;
-          } else {
-            item.sortText = isCoroutine ? `1_${method.name}` : `0_${method.name}`;
-          }
+          item.sortText = isCoroutine ? `0_${method.name}` : `1_${method.name}`;
           items.push(item);
         }
         break;
@@ -240,12 +239,15 @@ export class UnityStringCompletionProvider implements vscode.CompletionItemProvi
         const seenNames = new Set<string>();
         const seenClasses = new Set<string>();
         for (const el of uiElems) {
+          if (/[\\/](?:Library[\\/])?PackageCache[\\/]/i.test(el.assetPath)) continue;
           const assetName = path.basename(el.assetPath);
+          const prio = el.assetPath.toLowerCase().endsWith('.uxml') ? '0' : '1';
           if (el.name && !seenNames.has(el.name)) {
             seenNames.add(el.name);
             const item = new vscode.CompletionItem(el.name, vscode.CompletionItemKind.Field);
             item.detail = `[UnitySense] UI Toolkit 요소 이름 (${assetName})`;
             item.documentation = `[UnitySense] ${el.assetPath}:${el.line + 1}에 선언된 name="${el.name}" 요소입니다.`;
+            item.sortText = `${prio}_name_${el.name}`;
             items.push(item);
           }
           if (el.className && !seenClasses.has(el.className)) {
@@ -253,6 +255,7 @@ export class UnityStringCompletionProvider implements vscode.CompletionItemProvi
             const item = new vscode.CompletionItem(el.className, vscode.CompletionItemKind.Class);
             item.detail = `[UnitySense] UI Toolkit USS 클래스 (${assetName})`;
             item.documentation = `[UnitySense] ${el.assetPath}:${el.line + 1}에 정의된 USS 클래스 '.${el.className}'입니다.`;
+            item.sortText = `${prio}_class_${el.className}`;
             items.push(item);
           }
         }
@@ -299,9 +302,10 @@ export class UnityStringCompletionProvider implements vscode.CompletionItemProvi
         new vscode.Position(position.line, endCol),
       );
     } else if (detected.partialIdent) {
+      const trailingIdent = /^[A-Za-z0-9_]*/.exec(fullLineText.slice(position.character))?.[0] ?? '';
       replaceRange = new vscode.Range(
         new vscode.Position(position.line, position.character - detected.partialIdent.length),
-        position,
+        new vscode.Position(position.line, position.character + trailingIdent.length),
       );
     }
 

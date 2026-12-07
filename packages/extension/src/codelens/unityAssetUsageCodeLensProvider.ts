@@ -21,6 +21,11 @@ import {
   parseCSharpDeclarations,
   type CSharpCodeDeclarations,
 } from './csharpDeclarationParser.ts';
+import type {
+  CustomInspectorDescriptor,
+  CustomInspectorFieldRef,
+  ICustomInspectorLookup,
+} from './customInspectorParser.ts';
 import { readMetaGuid } from './daemonProcessHelper.ts';
 import {
   UnityDaemonClient,
@@ -43,10 +48,18 @@ export interface ShowAssetUsagesCommandArgs {
   locations: AssetUsageLocation[];
 }
 
+export interface OpenCustomInspectorCommandArgs {
+  targetClassName: string;
+  fieldName?: string;
+  inspectors?: readonly CustomInspectorDescriptor[];
+  fieldRefs?: readonly CustomInspectorFieldRef[];
+}
+
 export class UnityAssetUsageCodeLensProvider implements vscode.CodeLensProvider, vscode.Disposable {
   private readonly projectRoot: string;
   private readonly daemonClient: UnityDaemonClient;
   private readonly eventProvider: UnityEventCompletionProvider;
+  private readonly customInspectorLookup?: ICustomInspectorLookup;
   private readonly onDidChangeEmitter = new vscode.EventEmitter<void>();
 
   public readonly onDidChangeCodeLenses: vscode.Event<void> = this.onDidChangeEmitter.event;
@@ -55,11 +68,13 @@ export class UnityAssetUsageCodeLensProvider implements vscode.CodeLensProvider,
     projectRoot: string,
     daemonClient: UnityDaemonClient,
     eventProvider?: UnityEventCompletionProvider,
+    customInspectorLookup?: ICustomInspectorLookup,
   ) {
     this.projectRoot = path.resolve(projectRoot);
     this.daemonClient = daemonClient;
     this.eventProvider =
       eventProvider ?? new UnityEventCompletionProvider({ projectRoot: this.projectRoot });
+    this.customInspectorLookup = customInspectorLookup;
   }
 
   public refresh(): void {
@@ -110,6 +125,54 @@ export class UnityAssetUsageCodeLensProvider implements vscode.CodeLensProvider,
         );
       }
     };
+
+    const appendCustomInspectorLenses = () => {
+      if (!this.customInspectorLookup) return;
+      // 0a. Priority class-level Custom Inspector CodeLenses (emitted BEFORE generic asset usage lenses)
+      for (const cls of decls.classes) {
+        const inspectors = this.customInspectorLookup.getInspectorsForTarget(cls.className);
+        if (inspectors.length === 0) continue;
+        const primary = inspectors[0];
+        const extra = inspectors.length > 1 ? ` (+${inspectors.length - 1}개)` : '';
+        lenses.push(
+          new vscode.CodeLens(new vscode.Range(cls.line, 0, cls.line, 0), {
+            title: `$(tools) [UnitySense] Custom Inspector: ${primary.editorClassName}${extra}`,
+            command: 'unitySense.openCustomInspector',
+            tooltip: `[UnitySense] 연결된 Custom Inspector (${primary.filePath})로 이동합니다`,
+            arguments: [
+              {
+                targetClassName: cls.className,
+                inspectors,
+              } satisfies OpenCustomInspectorCommandArgs,
+            ],
+          }),
+        );
+      }
+
+      // 0b. Field-level Custom Inspector FindProperty(...) reference CodeLenses
+      for (const field of decls.serializedFields) {
+        const ownerClass = field.className ?? primaryClass;
+        const refs = this.customInspectorLookup.getFieldReferencesForTarget(ownerClass, field.fieldName);
+        if (refs.length === 0) continue;
+        const editors = Array.from(new Set(refs.map((r) => r.editorClassName))).join(', ');
+        lenses.push(
+          new vscode.CodeLens(new vscode.Range(field.line, 0, field.line, 0), {
+            title: `$(references) [UnitySense] Custom Inspector 참조 ${refs.length}곳 (${editors})`,
+            command: 'unitySense.openCustomInspector',
+            tooltip: `[UnitySense] Custom Inspector(${editors})에서 FindProperty("${field.fieldName}")로 참조 중입니다`,
+            arguments: [
+              {
+                targetClassName: ownerClass,
+                fieldName: field.fieldName,
+                fieldRefs: refs,
+              } satisfies OpenCustomInspectorCommandArgs,
+            ],
+          }),
+        );
+      }
+    };
+
+    appendCustomInspectorLenses();
 
     const scriptGuid = await readMetaGuid(document.fileName);
     if (!scriptGuid || token.isCancellationRequested) {
@@ -304,5 +367,54 @@ export function registerShowAssetUsagesCommand(defaultProjectRoot: string): vsco
       preserveFocus: false,
     });
     return selected.location;
+  });
+}
+
+/**
+ * Registers `unitySense.openCustomInspector` to jump directly to a connected `[CustomEditor]`
+ * class or `FindProperty("...")` call site (showing a QuickPick when multiple exist).
+ */
+export function registerOpenCustomInspectorCommand(): vscode.Disposable {
+  return vscode.commands.registerCommand('unitySense.openCustomInspector', async (rawArgs?: unknown) => {
+    const args = rawArgs as OpenCustomInspectorCommandArgs | undefined;
+    const entries = args?.fieldRefs?.length
+      ? args.fieldRefs.map((r) => ({
+          label: `$(references) ${r.editorClassName} — Line ${r.line + 1}`,
+          description: r.filePath,
+          filePath: r.filePath,
+          line: r.line,
+          column: r.column,
+          endColumn: r.endColumn,
+        }))
+      : (args?.inspectors ?? []).map((i) => ({
+          label: `$(tools) ${i.editorClassName}`,
+          description: i.filePath,
+          filePath: i.filePath,
+          line: i.line,
+          column: i.column,
+          endColumn: i.endColumn,
+        }));
+
+    if (entries.length === 0) {
+      void vscode.window.showInformationMessage('[UnitySense] 연결된 Custom Inspector를 찾을 수 없습니다.');
+      return undefined;
+    }
+
+    const chosen =
+      entries.length === 1
+        ? entries[0]
+        : await vscode.window.showQuickPick(entries, {
+            placeHolder: args?.fieldName
+              ? `[UnitySense] '${args.fieldName}' Custom Inspector 참조 위치 선택`
+              : `[UnitySense] '${args?.targetClassName ?? ''}' Custom Inspector 선택`,
+          });
+    if (!chosen) return undefined;
+
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(chosen.filePath));
+    await vscode.window.showTextDocument(doc, {
+      selection: new vscode.Range(chosen.line, chosen.column, chosen.line, chosen.endColumn),
+      preserveFocus: false,
+    });
+    return chosen;
   });
 }

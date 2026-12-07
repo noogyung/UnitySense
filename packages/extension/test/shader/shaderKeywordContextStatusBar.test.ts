@@ -174,7 +174,7 @@ describe('ShaderKeywordContextStatusBar & ShaderVariantCodeLensProvider', () => 
   });
 
   it('provides Outline, SignatureHelp, DocumentHighlight, References, and clean SemanticTokens for shaders', () => {
-    const projectRoot = path.resolve(process.cwd(), 'test-fixtures', 'SampleUnityProject');
+    const projectRoot = path.resolve(process.cwd(), 'TestUnityProject');
     const graph = new IncludeDependencyGraph({
       projectRoot,
       editorVersion: '6000.0.23f1',
@@ -419,17 +419,47 @@ describe('ShaderKeywordContextStatusBar & ShaderVariantCodeLensProvider', () => 
   });
 
   it('supports Unity 6 #include_with_pragmas, #pragma dynamic_branch_local, SAMPLE_TEXTURE2D/DOTS swizzle completion & hover, #if defined hover (ON/OFF), and local var/param completion', async () => {
-    const projectRoot = path.resolve(process.cwd(), 'test-fixtures', 'SampleUnityProject');
-    const graph = new IncludeDependencyGraph({
-      projectRoot,
-      editorVersion: '6000.0.23f1',
-      editorInstallPath: null,
-      cgIncludesPath: null,
-      builtInPackagesPath: null,
-      manifestPath: path.join(projectRoot, 'Packages', 'manifest.json'),
-      packagesLockPath: path.join(projectRoot, 'Packages', 'packages-lock.json'),
-      cacheDir: path.join(projectRoot, 'Library', 'UnityBrainCache'),
-    });
+    const projectRoot = path.resolve(
+      process.cwd(),
+      'test-output',
+      `keyword-status-bar-temp-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    );
+    try {
+      // Seed an isolated Unity 6 URP package cache layout so #include_with_pragmas & completion work deterministically.
+      const urpShaderLib = path.join(
+        projectRoot,
+        'Library',
+        'PackageCache',
+        'com.unity.render-pipelines.universal@17.5.0',
+        'ShaderLibrary',
+      );
+      fs.mkdirSync(urpShaderLib, { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, 'Assets', 'Shaders'), { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, 'Packages'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectRoot, 'Packages', 'manifest.json'),
+        JSON.stringify({ dependencies: { 'com.unity.render-pipelines.universal': '17.5.0' } }, null, 2),
+      );
+      fs.writeFileSync(
+        path.join(projectRoot, 'Packages', 'packages-lock.json'),
+        JSON.stringify(
+          { dependencies: { 'com.unity.render-pipelines.universal': { version: '17.5.0', source: 'registry' } } },
+          null,
+          2,
+        ),
+      );
+      fs.writeFileSync(path.join(urpShaderLib, 'Core.hlsl'), '// URP Core\n');
+      fs.writeFileSync(path.join(urpShaderLib, 'Lighting.hlsl'), '// URP Lighting\n');
+      const graph = new IncludeDependencyGraph({
+        projectRoot,
+        editorVersion: '6000.0.23f1',
+        editorInstallPath: null,
+        cgIncludesPath: null,
+        builtInPackagesPath: null,
+        manifestPath: path.join(projectRoot, 'Packages', 'manifest.json'),
+        packagesLockPath: path.join(projectRoot, 'Packages', 'packages-lock.json'),
+        cacheDir: path.join(projectRoot, 'Library', 'UnityBrainCache'),
+      });
     const completionProvider = new ShaderCompletionProvider(graph);
     const hoverProvider = new ShaderHoverProvider(graph);
 
@@ -701,6 +731,11 @@ describe('ShaderKeywordContextStatusBar & ShaderVariantCodeLensProvider', () => 
       beforeDeclLines.join('\n'),
     );
     expect(beforeDeclItems.some((i) => i.label === 'laterDeclared')).toBe(false);
+    } finally {
+      if (fs.existsSync(projectRoot)) {
+        fs.rmSync(projectRoot, { recursive: true, force: true });
+      }
+    }
   });
 
   it('aggregates #include_with_pragmas header variants and syncs Hover keywords on tab switch', async () => {

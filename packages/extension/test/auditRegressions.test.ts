@@ -3,8 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as vscode from 'vscode';
+import { runShaderDiagnosticPipeline } from '../../unity-core/src/shader/diagnostics/shaderDiagnosticEngine.ts';
 import { IncludeDependencyGraph } from '../../unity-core/src/shader/indexer/hlslIncludeGraph.ts';
 import { ShaderCompletionProvider } from '../../unity-core/src/shader/providers/completionProvider.ts';
+import { CompletionItemKind } from '../../unity-core/src/shader/providers/lspTypes.ts';
+import { applyMidWordReplacementEdits } from '../../unity-core/src/shader/providers/shaderMidWordEditHelper.ts';
 import { UnityVirtualPathResolver } from '../../unity-core/src/vfs/virtualPathResolver.ts';
 import { loadUnityApiDatabase } from '../src/completion/events/unityEventCatalog.ts';
 import {
@@ -15,10 +18,17 @@ import { UnityCSharpPreprocessorCompletionProvider } from '../src/completion/uni
 import type { ProjectSettingsCache, UnityProjectContext } from '../src/contracts/index.ts';
 import { GitBlameConfigReader, sanitizeCssColor } from '../src/git/gitBlameConfig.ts';
 import { GitBlameDecorationRenderer } from '../src/git/gitBlameDecorations.ts';
+import { buildWrapContinuationCss } from '../src/git/gitBlameFormatter.ts';
+import { findCustomEditorAtPosition } from '../src/shader/shaderCustomEditorResolver.ts';
 import {
+  findFallbackOrUsePassAtPosition,
   invalidateShaderNameCache,
   resolveShaderDefinitionByName,
 } from '../src/shader/shaderFallbackResolver.ts';
+import {
+  ShaderReferenceProvider,
+  ShaderRenameProvider,
+} from '../src/shader/providers/shaderRefactorProviders.ts';
 import { executeShaderLiveTestCommand } from '../src/shader/shaderLiveTester.ts';
 import { RIDER_DARK_TEXTMATE_RULES } from '../src/theme/riderTokenColorPalette.ts';
 
@@ -277,7 +287,7 @@ describe('Master Forensic Audit Regressions', () => {
     expect(kwRule?.scope).not.toContain('meta.preprocessor.cs');
   });
 
-  it('emits wrap-continuation alignment ranges and fixed column widths when editor.wordWrap is on', async () => {
+  it('emits wrap-continuation alignment ranges with selection-bleed masking by default and supports native mode', async () => {
     const doc = vscode.__mock.createTextDocument(vscode.Uri.file('D:/Repo/WrapTest.cs'), 'int a = 1;', 'csharp');
     const capturedWidths: Array<unknown> = [];
     const capturedRanges: vscode.Range[][] = [];
@@ -319,14 +329,150 @@ describe('Master Forensic Audit Regressions', () => {
           },
         ],
       ]);
+      // 1. Default ('align'): emits fixed column widths + wrap-continuation alignment & isWholeLine mask ranges + opaque selection mask CSS
       renderer.applyGutterDecorations(mockEditor, blameMap);
       expect(capturedWidths).toEqual(['22ch', '1ch']);
-      expect(capturedRanges.length).toBe(2);
+      expect(capturedRanges.length).toBe(3);
       expect(capturedRanges[0][0]).toEqual(new vscode.Range(0, 0, 0, 1));
       expect(capturedRanges[1][0]).toEqual(new vscode.Range(0, 1, 0, 10));
+      expect(capturedRanges[2][0]).toEqual(new vscode.Range(0, 0, 0, 0));
+
+      const css = buildWrapContinuationCss(20, false, '', '');
+      expect(css).toContain('margin-left: calc(23ch + 12px)');
+      expect(css).toContain('background-color: var(--vscode-editor-background)');
+      expect(css).toContain('background-image: linear-gradient(');
+      expect(css).toContain('border-right: 12px solid var(--vscode-editor-background)');
+      expect(css).toContain('height: 100%');
+      expect(css).not.toContain(', var(--vscode-editor-background)');
+      expect(css).toContain('user-select: none');
+
+      // 2. 'native' mode: keeps fixed column widths and emits zero wrap-continuation ranges
+      capturedWidths.length = 0;
+      capturedRanges.length = 0;
+      await vscode.workspace.getConfiguration('unitySense').update('gitBlame.wrapContinuationMode', 'native', true);
+      renderer.applyGutterDecorations(mockEditor, blameMap);
+      expect(capturedWidths).toEqual(['22ch', '1ch']);
+      expect(capturedRanges).toEqual([]);
     } finally {
+      await vscode.workspace.getConfiguration('unitySense').update('gitBlame.wrapContinuationMode', 'align', true);
       await vscode.workspace.getConfiguration('editor').update('wordWrap', 'off', true);
       renderer.dispose();
     }
+  });
+
+  it('emits SRP Batcher warning on URP shaders without CBUFFER_START and replaces #include path segments mid-word', () => {
+    const root = makeTempDir('ub-urp-srp-');
+    const shaderPath = path.join(root, 'Assets', 'Shaders', 'UrpNoCbuf.shader');
+    fs.mkdirSync(path.dirname(shaderPath), { recursive: true });
+    const shaderText = [
+      'Shader "Test/UrpNoCbuf" {',
+      '  Properties { _BaseColor ("Base", Color) = (1,1,1,1) }',
+      '  SubShader {',
+      '    Tags { "RenderPipeline" = "UniversalPipeline" }',
+      '    Pass {',
+      '      HLSLPROGRAM',
+      '      float4 _BaseColor;',
+      '      half4 Frag() : SV_Target { return (half4)_BaseColor; }',
+      '      ENDHLSL',
+      '    }',
+      '  }',
+      '}',
+    ].join('\n');
+    fs.writeFileSync(shaderPath, shaderText, 'utf8');
+    const ctx: UnityProjectContext = {
+      projectRoot: root,
+      editorVersion: '6000.0.0f1',
+      editorInstallPath: '',
+      cgIncludesPath: null,
+      builtInPackagesPath: null,
+      manifestPath: path.join(root, 'Packages', 'manifest.json'),
+      packagesLockPath: path.join(root, 'Packages', 'packages-lock.json'),
+      cacheDir: path.join(root, 'Library', 'UnityBrainCache'),
+    };
+    const graph = new IncludeDependencyGraph(ctx);
+    const diagRes = runShaderDiagnosticPipeline({
+      uri: vscode.Uri.file(shaderPath).toString(),
+      text: shaderText,
+      graph,
+      context: ctx,
+    });
+    expect(diagRes.semanticDiags.some((d) => d.message.includes('CBUFFER_START(UnityPerMaterial)'))).toBe(true);
+
+    const line = '#include "Assets/Shaders/Core.hlsl"';
+    const cursorChar = '#include "Assets/Shaders/Co'.length;
+    const items = [{ label: 'Core.hlsl', kind: CompletionItemKind.File, insertText: 'Core.hlsl' }];
+    applyMidWordReplacementEdits(items, line, line.slice(0, cursorChar), { line: 0, character: cursorChar });
+    const textEdit = (items[0] as { textEdit?: { range: { start: { character: number }; end: { character: number } }; newText: string } }).textEdit;
+    expect(textEdit?.range.start.character).toBe('#include "Assets/Shaders/'.length);
+    expect(textEdit?.range.end.character).toBe('#include "Assets/Shaders/Core.hlsl'.length);
+    expect(textEdit?.newText).toBe('Core.hlsl');
+
+    const folderLine = '#include "Assets/Shad/Core.hlsl"';
+    const folderCursor = '#include "Assets/Sh'.length;
+    const folderItems = [{ label: 'Shaders', kind: CompletionItemKind.Folder, insertText: 'Shaders/' }];
+    applyMidWordReplacementEdits(folderItems, folderLine, folderLine.slice(0, folderCursor), {
+      line: 0,
+      character: folderCursor,
+    });
+    const folderEdit = (folderItems[0] as { textEdit?: { range: { start: { character: number }; end: { character: number } }; newText: string } }).textEdit;
+    expect(folderEdit?.newText).toBe('Shaders');
+    expect(folderEdit?.range.end.character).toBe('#include "Assets/Shad'.length);
+  });
+
+  it('includes connected CustomEditor C# property refs in Shift+F12 without touching C# on Rename, and fast-paths F12 directive checks', () => {
+    const root = makeTempDir('ub-custom-editor-refs-');
+    const shaderPath = path.join(root, 'Assets', 'Shaders', 'RefTest.shader');
+    const editorPath = path.join(root, 'Assets', 'Editor', 'RefTestShaderGUI.cs');
+    fs.mkdirSync(path.dirname(shaderPath), { recursive: true });
+    fs.mkdirSync(path.dirname(editorPath), { recursive: true });
+
+    const shaderText = [
+      'Shader "Test/RefTest" {',
+      '  Properties {',
+      '    _RimPower ("Rim Power", Range(0.5, 8.0)) = 3.0',
+      '  }',
+      '  SubShader { Pass { HLSLPROGRAM',
+      '    float _RimPower;',
+      '    half4 Frag() : SV_Target { return _RimPower.xxxx; }',
+      '  ENDHLSL } }',
+      '  Fallback "Diffuse"',
+      '  CustomEditor "TestUnity.RefTestShaderGUI"',
+      '}',
+    ].join('\n');
+    const editorText = [
+      'using UnityEditor;',
+      'namespace TestUnity {',
+      '  public class RefTestShaderGUI : ShaderGUI {',
+      '    public override void OnGUI(MaterialEditor me, MaterialProperty[] props) {',
+      '      // FindProperty("_RimPower", props, false);',
+      '      FindProperty("_RimPower", props, false);',
+      '    }',
+      '  }',
+      '}',
+    ].join('\n');
+    fs.writeFileSync(shaderPath, shaderText, 'utf8');
+    fs.writeFileSync(editorPath, editorText, 'utf8');
+
+    const ctx = makeUnityContext(root);
+    const graph = new IncludeDependencyGraph(ctx);
+    const doc = vscode.__mock.createTextDocument(vscode.Uri.file(shaderPath), shaderText, 'unity-shaderlab');
+    const propPos = new vscode.Position(2, 6);
+
+    const refs = new ShaderReferenceProvider(graph).provideReferences(doc, propPos);
+    const csRefs = refs.filter((loc) => path.resolve(loc.uri.fsPath) === path.resolve(editorPath));
+    expect(csRefs.length).toBe(1);
+    expect(csRefs[0].range.start.line).toBe(5);
+    expect(csRefs[0].range.start.character).toBe(editorText.split('\n')[5].indexOf('_RimPower'));
+
+    const renameEdit = new ShaderRenameProvider(graph).provideRenameEdits(doc, propPos, '_RimStrength');
+    expect(renameEdit).toBeDefined();
+    const renamedEditorEdits = renameEdit!.get(vscode.Uri.file(editorPath));
+    expect(renamedEditorEdits.length).toBe(0);
+
+    // O(1) cursor-line fast-path checks for non-directive HLSL lines vs actual directives
+    expect(findCustomEditorAtPosition(shaderText, 6, 15)).toBeNull();
+    expect(findFallbackOrUsePassAtPosition(shaderText, 6, 15)).toBeNull();
+    expect(findCustomEditorAtPosition(shaderText, 9, 20)?.name).toBe('TestUnity.RefTestShaderGUI');
+    expect(findFallbackOrUsePassAtPosition(shaderText, 8, 14)?.shaderName).toBe('Diffuse');
   });
 });

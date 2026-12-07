@@ -16,43 +16,135 @@ import { createShaderLanguageServer } from '../src/server.ts';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, '../../..');
-const SAMPLE_PROJECT = path.join(REPO_ROOT, 'test-fixtures', 'SampleUnityProject');
-const SAMPLE_EDITOR = path.join(REPO_ROOT, 'test-fixtures', 'SampleEditor');
+const SERVER_FIXTURE_ROOT = path.join(REPO_ROOT, 'test-output', 'shader-lsp-server-fixture');
 const BENCHMARK_DIR = path.join(REPO_ROOT, 'test-output', 'shader-lsp-bench-50');
 
-function createSampleContext(): UnityProjectContext {
-  return {
-    projectRoot: SAMPLE_PROJECT,
-    editorVersion: '6000.0.23f1',
-    editorInstallPath: SAMPLE_EDITOR,
-    cgIncludesPath: path.join(SAMPLE_EDITOR, 'Data', 'CGIncludes'),
-    builtInPackagesPath: path.join(
-      SAMPLE_EDITOR,
-      'Data',
-      'Resources',
-      'PackageManager',
-      'BuiltInPackages',
+/**
+ * Creates a self-contained Unity project + mock editor layout for testing
+ * virtual directory completion, struct member resolution, hover, and LSP RPCs.
+ */
+function createIsolatedServerFixture(): {
+  projectRoot: string;
+  shaderPath: string;
+  ctx: UnityProjectContext;
+} {
+  const projectRoot = path.join(
+    SERVER_FIXTURE_ROOT,
+    `proj-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+  );
+  const editorDir = path.join(projectRoot, '_MockEditor');
+  const urpLib = path.join(
+    projectRoot,
+    'Library',
+    'PackageCache',
+    'com.unity.render-pipelines.universal@17.5.0',
+    'ShaderLibrary',
+  );
+  fs.mkdirSync(urpLib, { recursive: true });
+  fs.mkdirSync(path.join(projectRoot, 'Assets', 'Shaders'), { recursive: true });
+  fs.mkdirSync(path.join(projectRoot, 'ProjectSettings'), { recursive: true });
+  fs.mkdirSync(path.join(projectRoot, 'Packages'), { recursive: true });
+  fs.mkdirSync(path.join(editorDir, 'Data', 'CGIncludes'), { recursive: true });
+
+  fs.writeFileSync(path.join(projectRoot, 'ProjectSettings', 'ProjectVersion.txt'), 'm_EditorVersion: 6000.0.23f1\n');
+  fs.writeFileSync(
+    path.join(projectRoot, 'Packages', 'manifest.json'),
+    JSON.stringify({ dependencies: { 'com.unity.render-pipelines.universal': '17.5.0' } }, null, 2),
+  );
+  fs.writeFileSync(
+    path.join(projectRoot, 'Packages', 'packages-lock.json'),
+    JSON.stringify(
+      { dependencies: { 'com.unity.render-pipelines.universal': { version: '17.5.0', source: 'registry' } } },
+      null,
+      2,
     ),
-    manifestPath: path.join(SAMPLE_PROJECT, 'Packages', 'manifest.json'),
-    packagesLockPath: path.join(SAMPLE_PROJECT, 'Packages', 'packages-lock.json'),
-    cacheDir: path.join(SAMPLE_PROJECT, 'Library', 'UnityBrainCache'),
+  );
+  fs.writeFileSync(path.join(editorDir, 'Data', 'CGIncludes', 'UnityCG.cginc'), '// mock UnityCG\n');
+  fs.writeFileSync(path.join(urpLib, 'Core.hlsl'), '// URP Core\n');
+  fs.writeFileSync(
+    path.join(urpLib, 'Lighting.hlsl'),
+    [
+      'struct InputData {',
+      '    float3 positionWS;',
+      '    half3 normalWS;',
+      '    half3 viewDirectionWS;',
+      '};',
+      'half4 UniversalFragmentPBR(InputData data) { return half4(data.normalWS, 1); }',
+    ].join('\n'),
+  );
+
+  const shaderPath = path.join(projectRoot, 'Assets', 'Shaders', 'TestLit.shader');
+  fs.writeFileSync(
+    shaderPath,
+    [
+      'Shader "UnityBrain/TestLit"',
+      '{',
+      '    Properties',
+      '    {',
+      '        _BaseMap ("Base Map", 2D) = "white" {}',
+      '        _BaseColor ("Base Color", Color) = (1, 1, 1, 1)',
+      '    }',
+      '    SubShader',
+      '    {',
+      '        Pass',
+      '        {',
+      '            HLSLPROGRAM',
+      '            #pragma vertex Vert',
+      '            #pragma fragment Frag',
+      '            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"',
+      '            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"',
+      '            TEXTURE2D(_BaseMap);',
+      '            half4 Frag() : SV_Target',
+      '            {',
+      '                InputData data;',
+      '                data.normalWS = half3(0, 1, 0);',
+      '                return UniversalFragmentPBR(data);',
+      '            }',
+      '            ENDHLSL',
+      '        }',
+      '    }',
+      '}',
+    ].join('\n'),
+  );
+
+  return {
+    projectRoot,
+    shaderPath,
+    ctx: {
+      projectRoot,
+      editorVersion: '6000.0.23f1',
+      editorInstallPath: editorDir,
+      cgIncludesPath: path.join(editorDir, 'Data', 'CGIncludes'),
+      builtInPackagesPath: path.join(
+        editorDir,
+        'Data',
+        'Resources',
+        'PackageManager',
+        'BuiltInPackages',
+      ),
+      manifestPath: path.join(projectRoot, 'Packages', 'manifest.json'),
+      packagesLockPath: path.join(projectRoot, 'Packages', 'packages-lock.json'),
+      cacheDir: path.join(projectRoot, 'Library', 'UnityBrainCache'),
+    },
   };
 }
 
 describe('ShaderCompletionProvider, ShaderHoverProvider, Server RPC & 50-file Benchmark', () => {
   afterEach(() => {
+    if (fs.existsSync(SERVER_FIXTURE_ROOT)) {
+      fs.rmSync(SERVER_FIXTURE_ROOT, { recursive: true, force: true });
+    }
     if (fs.existsSync(BENCHMARK_DIR)) {
       fs.rmSync(BENCHMARK_DIR, { recursive: true, force: true });
     }
   });
 
   it('provides #include virtual directory completions, struct member fields, and hover docs with virtual path', () => {
-    const ctx = createSampleContext();
+    const { shaderPath, ctx } = createIsolatedServerFixture();
     const graph = new IncludeDependencyGraph(ctx);
     const completion = new ShaderCompletionProvider(graph);
     const hover = new ShaderHoverProvider(graph);
 
-    const shaderPath = path.join(SAMPLE_PROJECT, 'Assets', 'Shaders', 'TestLit.shader');
     const shaderUri = pathToFileURL(shaderPath).toString();
     const content = fs.readFileSync(shaderPath, 'utf8');
 
@@ -114,6 +206,7 @@ describe('ShaderCompletionProvider, ShaderHoverProvider, Server RPC & 50-file Be
   });
 
   it('serves LSP requests over JSON-RPC streams including custom RPCs and unresolved diagnostics', async () => {
+    const { projectRoot, shaderPath, ctx } = createIsolatedServerFixture();
     const clientToServer = new PassThrough();
     const serverToClient = new PassThrough();
 
@@ -121,7 +214,7 @@ describe('ShaderCompletionProvider, ShaderHoverProvider, Server RPC & 50-file Be
       new StreamMessageReader(clientToServer),
       new StreamMessageWriter(serverToClient),
     );
-    const serverHandle = createShaderLanguageServer(serverConn, createSampleContext());
+    const serverHandle = createShaderLanguageServer(serverConn, ctx);
 
     const clientConn = createMessageConnection(
       new StreamMessageReader(serverToClient),
@@ -136,12 +229,11 @@ describe('ShaderCompletionProvider, ShaderHoverProvider, Server RPC & 50-file Be
     try {
       await clientConn.sendRequest('initialize', {
         processId: process.pid,
-        rootUri: pathToFileURL(SAMPLE_PROJECT).toString(),
+        rootUri: pathToFileURL(projectRoot).toString(),
         capabilities: {},
-        initializationOptions: { unityContext: createSampleContext() },
+        initializationOptions: { unityContext: ctx },
       });
 
-      const shaderPath = path.join(SAMPLE_PROJECT, 'Assets', 'Shaders', 'TestLit.shader');
       const shaderUri = pathToFileURL(shaderPath).toString();
       const content = fs.readFileSync(shaderPath, 'utf8');
 

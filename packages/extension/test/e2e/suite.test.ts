@@ -51,10 +51,9 @@ afterEach(() => {
 });
 
 describe('UnitySense Extension End-to-End Integration Suite', () => {
-  it('activates on SampleUnityProject without creating Directory.Build.props and integrates Shader Definition/Variants, C# Completions, CodeLens, and Meta Sync', async () => {
+  it('activates on a temp copy of TestUnityProject without creating Directory.Build.props and integrates Shader Definition/Variants, C# Completions, CodeLens, and Meta Sync', async () => {
     const repoRoot = process.cwd();
-    const fixtureProject = path.join(repoRoot, 'test-fixtures', 'SampleUnityProject');
-    const fixtureEditor = path.join(repoRoot, 'test-fixtures', 'SampleEditor');
+    const fixtureProject = path.join(repoRoot, 'TestUnityProject');
     const extensionRoot = path.join(repoRoot, 'packages', 'extension');
 
     const workDir = path.join(
@@ -62,19 +61,27 @@ describe('UnitySense Extension End-to-End Integration Suite', () => {
       'test-output',
       `e2e-unity-${Date.now()}-${Math.random().toString(16).slice(2)}`,
     );
-    const sampleRoot = path.join(workDir, 'SampleUnityProject');
+    // Copy TestUnityProject into an isolated temp directory so tests never mutate the tracked project.
+    const sampleRoot = path.join(workDir, 'TestUnityProject');
+    const mockEditor = path.join(workDir, 'MockEditor');
     copyDirRecursive(fixtureProject, sampleRoot);
+    fs.mkdirSync(path.join(mockEditor, 'Data', 'CGIncludes'), { recursive: true });
+    fs.mkdirSync(
+      path.join(mockEditor, 'Data', 'Resources', 'PackageManager', 'BuiltInPackages', 'com.unity.modules.physics', 'Shaders'),
+      { recursive: true },
+    );
+    fs.writeFileSync(path.join(mockEditor, 'Data', 'CGIncludes', 'UnityCG.cginc'), '// mock UnityCG\n');
     fs.rmSync(path.join(sampleRoot, 'Directory.Build.props'), { force: true });
     tempDirs.push(workDir);
 
     (vscode.workspace as { workspaceFolders?: readonly vscode.WorkspaceFolder[] }).workspaceFolders = [
-      { uri: vscode.Uri.file(sampleRoot), name: 'SampleUnityProject', index: 0 },
+      { uri: vscode.Uri.file(sampleRoot), name: 'TestUnityProject', index: 0 },
     ];
 
     const extCtx = createMockExtensionContext(extensionRoot);
     const api = await activate(extCtx, {
       workspaceRoot: sampleRoot,
-      unityEditorPath: fixtureEditor,
+      unityEditorPath: mockEditor,
       enableWatchers: false,
       daemonTransportFactory: () => ({
         sendRequest: async <T>(method: string) => {
@@ -115,10 +122,13 @@ describe('UnitySense Extension End-to-End Integration Suite', () => {
     expect(fs.existsSync(api!.context.cacheDir)).toBe(false);
     const memCache = api!.settingsWatcher.getCache();
     expect(memCache.tags).toContain('Enemy');
-    expect(memCache.layers.some((l: { name: string }) => l.name === 'Hitbox')).toBe(true);
+    expect(memCache.tags).toContain('Collectible');
+    expect(memCache.tags).toContain('Hazard');
+    expect(memCache.layers.some((l: { name: string }) => l.name === 'Ground')).toBe(true);
+    expect(memCache.layers.some((l: { name: string }) => l.name === 'Interactable')).toBe(true);
 
-    // 2. Verify ShaderLab #include "Packages/..." Go-to-Definition + Shader Variant CodeLens
-    const testLitPath = path.join(sampleRoot, 'Assets', 'Shaders', 'TestLit.shader');
+    // 2. Verify ShaderLab relative #include Go-to-Definition + Shader Variant CodeLens on real FeatureTestLit.shader
+    const testLitPath = path.join(sampleRoot, 'Assets', 'Shaders', 'FeatureTestLit.shader');
     const testLitText = fs.readFileSync(testLitPath, 'utf8');
     const shaderDoc = vscode.__mock.createTextDocument(
       vscode.Uri.file(testLitPath),
@@ -131,16 +141,16 @@ describe('UnitySense Extension End-to-End Integration Suite', () => {
     const defProvider = defEntry!.provider as {
       provideDefinition: (doc: vscode.TextDocument, pos: vscode.Position) => vscode.Location[];
     };
-    const coreIncludeLine = testLitText.split(/\r?\n/).findIndex((l) => l.includes('Core.hlsl'));
-    const defs = defProvider.provideDefinition(shaderDoc, new vscode.Position(coreIncludeLine, 25));
+    const commonIncludeLine = testLitText.split(/\r?\n/).findIndex((l) => l.includes('Include/TestCommon.hlsl'));
+    const defs = defProvider.provideDefinition(shaderDoc, new vscode.Position(commonIncludeLine, 25));
     expect(defs.length).toBeGreaterThan(0);
     expect(defs[0].uri.fsPath.replace(/\\/g, '/')).toMatch(
-      /Library\/PackageCache\/com\.unity\.render-pipelines\.universal@[^/]+\/ShaderLibrary\/Core\.hlsl$/,
+      /Assets\/Shaders\/Include\/TestCommon\.hlsl$/,
     );
 
     const variantLenses = api!.shaderVariantCodeLensProvider.provideCodeLenses(shaderDoc);
     expect(variantLenses.length).toBe(1);
-    expect(variantLenses[0].command?.title).toBe('$(layers) [UnitySense] 셰이더 배리언트 6개');
+    expect(variantLenses[0].command?.title).toBe('$(layers) [UnitySense] 셰이더 배리언트 2개');
 
     // 3. Verify C# CompareTag("") completion + Asset Usage CodeLens
     const scriptsDir = path.join(sampleRoot, 'Assets', 'Scripts');
@@ -167,7 +177,8 @@ describe('UnitySense Extension End-to-End Integration Suite', () => {
       new vscode.Position(6, 24),
     );
     expect(compItems).toBeDefined();
-    expect(compItems!.some((i) => i.label === 'Interactable')).toBe(true);
+    expect(compItems!.some((i) => i.label === 'Enemy')).toBe(true);
+    expect(compItems!.some((i) => i.label === 'Collectible')).toBe(true);
 
     const usageLenses = await api!.assetUsageCodeLensProvider.provideCodeLenses(
       csDoc,

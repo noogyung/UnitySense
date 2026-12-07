@@ -148,7 +148,7 @@ export async function activate(
 
   if (enableWatchers) {
     const watcherDisposables: vscode.Disposable[] = [];
-    registerWorkspaceWatchers({ unityContext, getActiveContext, shaderFeature, ecosystemFeature, csharpFeature, disposables: watcherDisposables });
+    registerWorkspaceWatchers({ unityContext, getActiveContext, shaderFeature, ecosystemFeature, csharpFeature, assetFeature, disposables: watcherDisposables });
     registry.registerGroup('watchers', watcherDisposables);
   }
 

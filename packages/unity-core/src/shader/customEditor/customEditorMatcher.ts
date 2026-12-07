@@ -20,7 +20,9 @@ import {
   findMatchingClassFiles,
 } from './customEditorFileSearch.ts';
 import {
+  escapeRegExp,
   extractBaseClassName,
+  extractCustomEditorDirectives,
   extractPropertyRefsFromCs,
   extractStaticHelperNames,
   findClassDeclarationSpan,
@@ -229,4 +231,68 @@ export function resolveCustomEditorDefinition(
   }
 
   return locations;
+}
+
+export interface CustomEditorPropertyOccurrence {
+  filePath: string;
+  line: number;
+  col: number;
+  endCol: number;
+}
+
+/**
+ * Finds exact `"<propName>"` string-literal spans inside connected `CustomEditor` /
+ * `CustomEditorForRenderPipeline` C# files (base classes, partial classes, and static helpers)
+ * so `Shift+F12` on ShaderLab properties includes CustomEditor usages while ignoring comments.
+ */
+export function findCustomEditorPropertyOccurrences(
+  resolver: UnityVirtualPathResolver,
+  shaderText: string,
+  shaderFilePath: string,
+  propName: string,
+): CustomEditorPropertyOccurrence[] {
+  const directives = extractCustomEditorDirectives(shaderText);
+  if (directives.length === 0 || !propName) return [];
+
+  const textCache = new Map<string, string>();
+  const seenFiles = new Set<string>();
+  const seenLocs = new Set<string>();
+  const results: CustomEditorPropertyOccurrence[] = [];
+  const propLiteralRe = new RegExp(`"(${escapeRegExp(propName)})"`, 'g');
+
+  for (const dir of directives) {
+    const resolution = resolveCustomEditorProperties(resolver, dir.name, shaderFilePath);
+    if (!resolution.resolved || !resolution.referencedProperties.has(propName)) continue;
+
+    for (const csPath of resolution.inspectedFiles) {
+      const fileKey = normalizePathKey(csPath);
+      if (seenFiles.has(fileKey)) continue;
+      seenFiles.add(fileKey);
+
+      const clean = readCsCleanText(csPath, textCache);
+      if (!clean) continue;
+
+      const lines = clean.split(/\r?\n/);
+      for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+        const lineText = lines[lineIdx];
+        if (!lineText.includes(propName)) continue;
+        propLiteralRe.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = propLiteralRe.exec(lineText)) !== null) {
+          const col = m.index + 1;
+          const locKey = `${fileKey}:${lineIdx}:${col}`;
+          if (seenLocs.has(locKey)) continue;
+          seenLocs.add(locKey);
+          results.push({
+            filePath: csPath,
+            line: lineIdx,
+            col,
+            endCol: col + propName.length,
+          });
+        }
+      }
+    }
+  }
+
+  return results;
 }

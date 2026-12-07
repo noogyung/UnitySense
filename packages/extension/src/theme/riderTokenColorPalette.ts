@@ -328,6 +328,7 @@ export const RIDER_CSHARP_BASE_RULES: Readonly<Record<string, string>> = Object.
   'xmlDocCommentAttributeQuotes:csharp': '#C9A26D',
   'xmlDocCommentAttributeValue:csharp': '#C9A26D',
   'xmlDocCommentCDataSection:csharp': '#85C46C',
+  'excludedCode:csharp': '#6E7681',
 });
 
 export function buildRiderCSharpSemanticRules(distinguishStructs: boolean): Record<string, string> {

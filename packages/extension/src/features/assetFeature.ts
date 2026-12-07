@@ -1,10 +1,12 @@
 import * as vscode from 'vscode';
 import {
   type DaemonClientTransport,
+  registerOpenCustomInspectorCommand,
   registerShowAssetUsagesCommand,
   UnityAssetUsageCodeLensProvider,
   UnityDaemonClient,
 } from '../codelens/unityAssetUsageCodeLensProvider.ts';
+import { CustomInspectorIndex } from '../codelens/customInspectorIndex.ts';
 import type { UnityEventCompletionProvider } from '../completion/unityEventGenerator.ts';
 import { MetaFileSyncManager } from '../meta/metaFileSyncManager.ts';
 import { CSHARP_SELECTOR } from './csharpFeature.ts';
@@ -12,6 +14,8 @@ import { CSHARP_SELECTOR } from './csharpFeature.ts';
 export interface AssetFeatureHandle {
   daemonClient: UnityDaemonClient;
   assetUsageCodeLensProvider: UnityAssetUsageCodeLensProvider;
+  customInspectorIndex: CustomInspectorIndex;
+  invalidateCustomInspectorFile: (csPath?: string) => void;
   metaSyncManager: MetaFileSyncManager;
   disposables: vscode.Disposable[];
 }
@@ -47,10 +51,12 @@ export function registerAssetFeature(options: {
     },
   });
 
+  const customInspectorIndex = new CustomInspectorIndex(projectRoot);
   assetUsageCodeLensProvider = new UnityAssetUsageCodeLensProvider(
     projectRoot,
     daemonClient,
     eventCompletionProvider,
+    customInspectorIndex,
   );
 
   const metaSyncManager = new MetaFileSyncManager({ projectRoot });
@@ -77,6 +83,7 @@ export function registerAssetFeature(options: {
     }),
     vscode.languages.registerCodeLensProvider(CSHARP_SELECTOR, assetUsageCodeLensProvider),
     registerShowAssetUsagesCommand(projectRoot),
+    registerOpenCustomInspectorCommand(),
     vscode.commands.registerCommand('unitySense.rebuildAssetIndex', async () => {
       try {
         const res = await daemonClient.rebuild(true);
@@ -135,6 +142,15 @@ export function registerAssetFeature(options: {
   return {
     daemonClient,
     assetUsageCodeLensProvider,
+    customInspectorIndex,
+    invalidateCustomInspectorFile: (csPath?: string) => {
+      if (csPath) {
+        customInspectorIndex.upsertFile(csPath);
+      } else {
+        customInspectorIndex.invalidate();
+      }
+      assetUsageCodeLensProvider?.refresh();
+    },
     metaSyncManager,
     disposables,
   };

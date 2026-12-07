@@ -62,18 +62,8 @@ jobs:
       - name: Verify architecture invariants
         run: node tools/cli.mjs verify:invariants
 
-      - name: Run TypeScript unit & release-artifact tests
-        run: |
-          node tools/cli.mjs test api-extractor
-          node tools/cli.mjs test extension/test/analyzers
-          node tools/cli.mjs test extension/test/codelens
-          node tools/cli.mjs test extension/test/completion
-          node tools/cli.mjs test extension/test/ecosystem
-          node tools/cli.mjs test extension/test/editor
-          node tools/cli.mjs test extension/test/meta
-          node tools/cli.mjs test extension/test/theme
-          node tools/cli.mjs test extension/test/git
-          node --no-warnings --import ./tools/ts-loader.mjs --test packages/extension/test/releaseRegression.test.ts packages/extension/test/e2e/releaseArtifact.test.ts packages/extension/test/shader/omniShaderIntegration.test.ts packages/shader-lsp/test/providers/omniShaderFeatures.test.ts packages/shader-lsp/test/releaseRegression.test.ts
+      - name: Run full TypeScript & E2E test suite
+        run: node tools/cli.mjs test
 
       - name: Run .NET Daemon tests
         run: dotnet test packages/unity-daemon/UnityBrain.Daemon.Tests/UnityBrain.Daemon.Tests.csproj -nodeReuse:false -p:UseSharedCompilation=false

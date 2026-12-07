@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import { IncludeDependencyGraph } from '../../../unity-core/src/shader/indexer/hlslIncludeGraph.ts';
+import { setCsFileIndexProvider } from '../../../unity-core/src/shader/customEditor/customEditorCache.ts';
 import { ShaderCompletionProvider } from '../../../unity-core/src/shader/providers/completionProvider.ts';
 import { ShaderDefinitionProvider } from '../../../unity-core/src/shader/providers/definitionProvider.ts';
 import { ShaderHoverProvider } from '../../../unity-core/src/shader/providers/hoverProvider.ts';
@@ -26,6 +27,7 @@ import {
   ShaderKeywordContextStatusBar,
   ShaderVariantCodeLensProvider,
 } from '../shader/shaderKeywordContextStatusBar.ts';
+import { AsyncCsFileIndex } from '../shader/asyncCsFileIndex.ts';
 import { UnityShaderLogDiagnosticsProvider } from '../shader/unityShaderLogDiagnostics.ts';
 import { createShaderLspClient, type ShaderLspClientHandle } from './shaderLspClient.ts';
 
@@ -74,6 +76,21 @@ export function createShaderLspClientManager(
   } = options;
 
   const shaderGraph = new IncludeDependencyGraph(unityContext);
+  const asyncCsIndex = new AsyncCsFileIndex();
+  setCsFileIndexProvider(asyncCsIndex);
+  if (enableWatchers) {
+    asyncCsIndex.scheduleWarmup([
+      path.join(unityContext.projectRoot, 'Assets'),
+      path.join(unityContext.projectRoot, 'Packages'),
+      path.join(unityContext.projectRoot, 'Library', 'PackageCache'),
+    ]);
+  }
+  disposables.push({
+    dispose: () => {
+      setCsFileIndexProvider(null);
+      asyncCsIndex.dispose();
+    },
+  });
   shaderGraph.registerWorkspaceShaderFiles(
     walkShaderFiles(path.join(unityContext.projectRoot, 'Assets')),
   );
@@ -273,6 +290,7 @@ export function createShaderLspClientManager(
         unityShaderLogProvider.markDocumentSaved(doc);
         updateShaderDiagnostics(doc);
       } else if (doc.fileName.toLowerCase().endsWith('.cs')) {
+        asyncCsIndex.invalidate(doc.fileName);
         invalidateCustomEditorCache(unityContext.projectRoot, doc.fileName);
         lspClient.invalidateFiles({ csPaths: [doc.uri.fsPath] });
         for (const openDoc of vscode.workspace.textDocuments) {
@@ -315,6 +333,7 @@ export function createShaderLspClientManager(
     getShaderIndex,
     getProjectShaderKeywords,
     invalidateCaches: () => {
+      asyncCsIndex.invalidate();
       cachedShaderIndex = null;
       cachedShaderKeywords = null;
     },
@@ -322,6 +341,14 @@ export function createShaderLspClientManager(
     scheduleShaderDiagnostics,
     updateContext: (nextCtx) => {
       sharedWorkspaceFileIndex.invalidate();
+      asyncCsIndex.invalidate();
+      if (enableWatchers) {
+        asyncCsIndex.scheduleWarmup([
+          path.join(nextCtx.projectRoot, 'Assets'),
+          path.join(nextCtx.projectRoot, 'Packages'),
+          path.join(nextCtx.projectRoot, 'Library', 'PackageCache'),
+        ]);
+      }
       shaderGraph.updateContext(nextCtx);
       shaderGraph.registerWorkspaceShaderFiles(
         walkShaderFiles(path.join(nextCtx.projectRoot, 'Assets')),

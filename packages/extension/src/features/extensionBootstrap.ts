@@ -10,6 +10,7 @@ import { registerGitBlameCommands, RiderGitBlameProvider } from '../git/riderGit
 import { invalidateCustomEditorCache } from '../shader/shaderCustomEditorResolver.ts';
 import { invalidateShaderNameCache } from '../shader/shaderFallbackResolver.ts';
 import { registerToggleRiderHighlightingCommand, RiderHighlightingManager } from '../theme/riderHighlightingManager.ts';
+import type { registerAssetFeature } from './assetFeature.ts';
 import type { registerCSharpFeature } from './csharpFeature.ts';
 import type { registerEcosystemFeature } from './ecosystemFeature.ts';
 import { type registerShaderFeature, SHADER_EXT_GLOB, walkShaderFiles } from './shaderFeature.ts';
@@ -134,9 +135,10 @@ export function registerWorkspaceWatchers(params: {
   shaderFeature: ReturnType<typeof registerShaderFeature>;
   ecosystemFeature: Awaited<ReturnType<typeof registerEcosystemFeature>>;
   csharpFeature: ReturnType<typeof registerCSharpFeature>;
+  assetFeature?: ReturnType<typeof registerAssetFeature>;
   disposables: vscode.Disposable[];
 }): void {
-  const { unityContext, getActiveContext, shaderFeature, ecosystemFeature, csharpFeature, disposables } = params;
+  const { unityContext, getActiveContext, shaderFeature, ecosystemFeature, csharpFeature, assetFeature, disposables } = params;
   const debounceEco = createDebouncer(300, disposables);
   const debouncePkg = createDebouncer(300, disposables);
   const debounceShader = createDebouncer(300, disposables);
@@ -232,9 +234,11 @@ export function registerWorkspaceWatchers(params: {
       const changedCsPaths = Array.from(pendingCsPaths);
       for (const p of changedCsPaths) {
         invalidateCustomEditorCache(unityContext.projectRoot, p);
+        assetFeature?.invalidateCustomInspectorFile(p);
       }
       if (changedCsPaths.length === 0) {
         invalidateCustomEditorCache(unityContext.projectRoot);
+        assetFeature?.invalidateCustomInspectorFile();
       }
       pendingCsPaths.clear();
       shaderFeature.lspClient.invalidateFiles({ csPaths: changedCsPaths });

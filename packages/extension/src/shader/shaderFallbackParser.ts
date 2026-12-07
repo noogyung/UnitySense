@@ -87,6 +87,20 @@ export function stripCommentsAndHlslBlocksPreservingLayout(shaderText: string): 
   );
 }
 
+function sliceLineAt(text: string, targetLine: number): string {
+  if (targetLine < 0) return '';
+  let line = 0;
+  let start = 0;
+  while (line < targetLine) {
+    const nl = text.indexOf('\n', start);
+    if (nl < 0) return '';
+    start = nl + 1;
+    line++;
+  }
+  const end = text.indexOf('\n', start);
+  return end < 0 ? text.slice(start) : text.slice(start, end);
+}
+
 /**
  * Find Fallback "..." or UsePass "ShaderName/PassName" directive at the given 0-based cursor position.
  */
@@ -95,6 +109,10 @@ export function findFallbackOrUsePassAtPosition(
   line: number,
   character: number,
 ): ShaderDirectiveTarget | null {
+  // Fast-path: skip full-document comment/HLSL stripping when cursor line has no Fallback/UsePass keyword
+  if (!/\b(?:Fallback|UsePass)\b/i.test(sliceLineAt(shaderText, line))) {
+    return null;
+  }
   const clean = stripCommentsAndHlslBlocksPreservingLayout(shaderText);
 
   const fallbackRe = /\bFallback\s+"([^"]+)"/gi;

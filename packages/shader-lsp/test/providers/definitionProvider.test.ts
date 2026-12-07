@@ -8,7 +8,6 @@ import { ShaderDefinitionProvider } from '../../src/providers/definitionProvider
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, '../../../..');
-const SAMPLE_EDITOR = path.join(REPO_ROOT, 'test-fixtures', 'SampleEditor');
 const TEMP_DEF_DIR = path.join(REPO_ROOT, 'test-output', 'definition-provider-test');
 
 function setupDefinitionFixture(): { projectRoot: string; ctx: UnityProjectContext } {
@@ -93,15 +92,9 @@ function setupDefinitionFixture(): { projectRoot: string; ctx: UnityProjectConte
     ctx: {
       projectRoot,
       editorVersion: '6000.5.10f1',
-      editorInstallPath: SAMPLE_EDITOR,
-      cgIncludesPath: path.join(SAMPLE_EDITOR, 'Data', 'CGIncludes'),
-      builtInPackagesPath: path.join(
-        SAMPLE_EDITOR,
-        'Data',
-        'Resources',
-        'PackageManager',
-        'BuiltInPackages',
-      ),
+      editorInstallPath: null,
+      cgIncludesPath: null,
+      builtInPackagesPath: null,
       manifestPath: path.join(projectRoot, 'Packages', 'manifest.json'),
       packagesLockPath: path.join(projectRoot, 'Packages', 'packages-lock.json'),
       cacheDir: path.join(projectRoot, 'Library', 'UnityBrainCache'),

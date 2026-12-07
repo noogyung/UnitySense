@@ -141,7 +141,7 @@ describe('UnityStringCompletionProvider', () => {
     const fadeItem = coroutineItems?.find((i) => i.label === 'FadeOutRoutine');
     const regularItem = coroutineItems?.find((i) => i.label === 'RespawnNow');
     expect(fadeItem).toBeDefined();
-    expect(fadeItem!.sortText! < regularItem!.sortText!).toBe(true);
+    expect(regularItem).toBeUndefined();
   });
 
   it('returns undefined on ordinary C# string literals to avoid interfering with Roslyn/C# Dev Kit', async () => {
@@ -619,6 +619,59 @@ describe('UnityStringCompletionProvider', () => {
         d.dispose();
       }
       vscode.__mock.reset();
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('filters PackageCache from Q<T> completions, prefers UXML over USS for Q<T> F12, and replaces mid-word unquoted identifiers', async () => {
+    const tmpRoot = path.join(process.cwd(), 'test-output', `ui-midword-${Date.now()}`);
+    try {
+      fs.mkdirSync(path.join(tmpRoot, 'Assets', 'UI'), { recursive: true });
+      const uxmlPath = path.join(tmpRoot, 'Assets', 'UI', 'Hud.uxml');
+      const ussPath = path.join(tmpRoot, 'Assets', 'UI', 'Hud.uss');
+      fs.writeFileSync(uxmlPath, '<ui:UXML><ui:Button name="btn-start" /></ui:UXML>', 'utf8');
+      fs.writeFileSync(ussPath, '#btn-start { color: white; }', 'utf8');
+
+      const uiElems = [
+        { assetPath: path.join(tmpRoot, 'Library', 'PackageCache', 'com.pkg', 'StickyNote.uss'), name: 'sticky-note', line: 0 },
+        { assetPath: ussPath, name: 'btn-start', line: 0 },
+        { assetPath: uxmlPath, name: 'btn-start', line: 0 },
+      ];
+      const provider = new UnityStringCompletionProvider(() => MOCK_CACHE, () => null, {
+        getUiToolkitElements: () => uiElems,
+      });
+      const uiDoc = vscode.__mock.createTextDocument(
+        vscode.Uri.file(path.join(tmpRoot, 'Assets', 'Scripts', 'UiTest.cs')),
+        'void Start() { root.Q<Button>(""); }',
+        'csharp',
+      );
+      const uiItems = await provider.provideCompletionItems(uiDoc, new vscode.Position(0, 'void Start() { root.Q<Button>("'.length));
+      expect(uiItems?.map((i) => i.label)).toEqual(['btn-start']);
+
+      const defProvider = new UnityCSharpDefinitionProvider({
+        projectRoot: tmpRoot,
+        getCache: () => MOCK_CACHE,
+        getUiToolkitElements: () => uiElems,
+      });
+      const navDoc = vscode.__mock.createTextDocument(
+        vscode.Uri.file(path.join(tmpRoot, 'Assets', 'Scripts', 'UiNav.cs')),
+        'void Start() { root.Q<Button>("btn-start"); }',
+        'csharp',
+      );
+      const loc = defProvider.provideDefinition(navDoc, new vscode.Position(0, 'void Start() { root.Q<Button>("btn'.length)) as vscode.Location;
+      expect(path.resolve(loc.uri.fsPath)).toBe(path.resolve(uxmlPath));
+
+      const midDoc = vscode.__mock.createTextDocument(
+        vscode.Uri.file(path.join(tmpRoot, 'Assets', 'Scripts', 'MidWord.cs')),
+        'void Update() { CompareTag(Player); }',
+        'csharp',
+      );
+      const midItems = await provider.provideCompletionItems(midDoc, new vscode.Position(0, 'void Update() { CompareTag(Pl'.length));
+      const playerItem = midItems?.find((i) => i.label === 'Player');
+      const range = playerItem?.range as vscode.Range;
+      expect(range.start.character).toBe('void Update() { CompareTag('.length);
+      expect(range.end.character).toBe('void Update() { CompareTag(Player'.length);
+    } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });

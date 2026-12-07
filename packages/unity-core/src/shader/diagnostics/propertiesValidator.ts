@@ -175,6 +175,9 @@ export function validateShaderLabPropertyUsage(ctx: ShaderDiagnosticContext): Pu
   }
 
   const hasUnityPerMaterial = cbufferBodies.length > 0;
+  const isSrpShader =
+    hasUnityPerMaterial ||
+    /"RenderPipeline"\s*=\s*"(?:UniversalPipeline|HDRenderPipeline)"/i.test(lines.join('\n'));
   const combinedCbufferBody = cbufferBodies.join('\n');
   const combinedPreproc = preprocChunks.join('\n');
   const combinedHlslBody = hlslBodyChunks.join('\n');
@@ -235,7 +238,7 @@ export function validateShaderLabPropertyUsage(ctx: ShaderDiagnosticContext): Pu
 
     if (isVarUsed) {
       if (
-        hasUnityPerMaterial &&
+        isSrpShader &&
         !inCBuffer &&
         !isInstancedUsed &&
         !hasPerRendererData &&

@@ -155,6 +155,10 @@
       {
         "command": "unitySense.autoIndentDocument",
         "title": "[UnitySense] 코드 줄맞춤 자동 정렬"
+      },
+      {
+        "command": "unitySense.openCustomInspector",
+        "title": "[UnitySense] 연결된 Custom Inspector로 이동"
       }
     ],
     "menus": {
@@ -164,6 +168,7 @@
         { "command": "unitySense.toggleShaderKeyword", "when": "unitySense.isUnityProject" },
         { "command": "unitySense.testCurrentShader", "when": "unitySense.isUnityProject" },
         { "command": "unitySense.showAssetUsages", "when": "unitySense.isUnityProject" },
+        { "command": "unitySense.openCustomInspector", "when": "unitySense.isUnityProject" },
         { "command": "unitySense.rebuildAssetIndex", "when": "unitySense.isUnityProject" },
         { "command": "unitySense.cleanOrphanMetaFiles", "when": "unitySense.isUnityProject" },
         { "command": "unitySense.generateDebugConfig", "when": "unitySense.isUnityProject" },
@@ -412,6 +417,16 @@
             "type": "string",
             "default": "rgba(148, 163, 184, 0.65)",
             "description": "[UnitySense] 현재 커서 줄 끝 인라인 Blame 글자 색상입니다."
+          },
+          "unitySense.gitBlame.wrapContinuationMode": {
+            "type": "string",
+            "enum": ["align", "native"],
+            "enumDescriptions": [
+              "자동 줄바꿈된 후속 줄(Visual Row 2+)도 좌측 Blame 열 오른쪽에 맞춰 정렬하고 좌측 선택 하이라이트 침범을 마스킹합니다. (기본값, Monaco 구조상 줄바꿈 후속 줄 클릭·드래그 좌표는 0열 기준일 수 있음)",
+              "후속 줄에 CSS 오프셋을 적용하지 않아 줄바꿈된 줄의 커서·선택·드래그 좌표가 100% 정확하게 동작합니다."
+            ],
+            "default": "align",
+            "description": "[UnitySense] 좌측 Git Blame 열 활성화 상태에서 자동 줄바꿈(editor.wordWrap) 시 후속 시각 줄 정렬 방식입니다."
           }
         }
       }

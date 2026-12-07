@@ -8,8 +8,26 @@ import { UnityVirtualPathResolver } from '../../src/core/virtualPathResolver.ts'
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, '../../../..');
-const SAMPLE_EDITOR = path.join(REPO_ROOT, 'test-fixtures', 'SampleEditor');
 const TEMP_ROOT = path.join(REPO_ROOT, 'test-output', 'vfs-test-temp');
+
+/**
+ * Creates a self-contained mock Unity Editor installation inside {@link TEMP_ROOT}
+ * so CGIncludes and BuiltInPackages resolution can be tested without external fixtures.
+ */
+function createIsolatedMockEditor(): string {
+  const editorDir = path.join(TEMP_ROOT, `editor-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  fs.mkdirSync(path.join(editorDir, 'Data', 'CGIncludes'), { recursive: true });
+  fs.mkdirSync(
+    path.join(editorDir, 'Data', 'Resources', 'PackageManager', 'BuiltInPackages', 'com.unity.modules.physics', 'Shaders'),
+    { recursive: true },
+  );
+  fs.writeFileSync(path.join(editorDir, 'Data', 'CGIncludes', 'UnityCG.cginc'), '// mock UnityCG\n');
+  fs.writeFileSync(
+    path.join(editorDir, 'Data', 'Resources', 'PackageManager', 'BuiltInPackages', 'com.unity.modules.physics', 'Shaders', 'PhysicsBuiltin.hlsl'),
+    '// mock PhysicsBuiltin\n',
+  );
+  return editorDir;
+}
 
 function createIsolatedVfsProject(): string {
   const root = path.join(TEMP_ROOT, `proj-${Date.now()}-${Math.random().toString(16).slice(2)}`);
@@ -82,9 +100,10 @@ describe('UnityProjectContextManager & UnityVirtualPathResolver', () => {
 
   it('detects editorVersion, cgIncludesPath, and builtInPackagesPath from Unity project', async () => {
     const projectRoot = createIsolatedVfsProject();
+    const mockEditor = createIsolatedMockEditor();
     const mgr = new UnityProjectContextManager({
       workspaceRoot: projectRoot,
-      unityEditorPath: SAMPLE_EDITOR,
+      unityEditorPath: mockEditor,
       enableWatchers: false,
     });
 
@@ -92,18 +111,19 @@ describe('UnityProjectContextManager & UnityVirtualPathResolver', () => {
     expect(ctx).not.toBeNull();
     expect(ctx?.projectRoot).toBe(path.resolve(projectRoot));
     expect(ctx?.editorVersion).toBe('6000.0.23f1');
-    expect(ctx?.cgIncludesPath).toBe(path.join(SAMPLE_EDITOR, 'Data', 'CGIncludes'));
+    expect(ctx?.cgIncludesPath).toBe(path.join(mockEditor, 'Data', 'CGIncludes'));
     expect(ctx?.builtInPackagesPath).toBe(
-      path.join(SAMPLE_EDITOR, 'Data', 'Resources', 'PackageManager', 'BuiltInPackages'),
+      path.join(mockEditor, 'Data', 'Resources', 'PackageManager', 'BuiltInPackages'),
     );
     mgr.dispose();
   });
 
   it('resolves all 5 package sources, Unity 6 hash & builtin-in-PackageCache fallback, Assets, relative includes, and CGIncludes', async () => {
     const projectRoot = createIsolatedVfsProject();
+    const mockEditor = createIsolatedMockEditor();
     const mgr = new UnityProjectContextManager({
       workspaceRoot: projectRoot,
-      unityEditorPath: SAMPLE_EDITOR,
+      unityEditorPath: mockEditor,
       enableWatchers: false,
     });
     const ctx = await mgr.initialize();
@@ -150,7 +170,7 @@ describe('UnityProjectContextManager & UnityVirtualPathResolver', () => {
     // 6. builtin
     const builtin = resolver.resolve('Packages/com.unity.modules.physics/Shaders/PhysicsBuiltin.hlsl', currentShader);
     expect(builtin.physicalPath).toBe(
-      path.resolve(SAMPLE_EDITOR, 'Data/Resources/PackageManager/BuiltInPackages/com.unity.modules.physics/Shaders/PhysicsBuiltin.hlsl'),
+      path.resolve(mockEditor, 'Data/Resources/PackageManager/BuiltInPackages/com.unity.modules.physics/Shaders/PhysicsBuiltin.hlsl'),
     );
     expect(builtin.resolvedVia).toBe('builtin');
 
@@ -163,7 +183,7 @@ describe('UnityProjectContextManager & UnityVirtualPathResolver', () => {
 
     // 8. CGIncludes fallback
     const cg = resolver.resolve('UnityCG.cginc', currentShader);
-    expect(cg.physicalPath).toBe(path.resolve(SAMPLE_EDITOR, 'Data/CGIncludes/UnityCG.cginc'));
+    expect(cg.physicalPath).toBe(path.resolve(mockEditor, 'Data/CGIncludes/UnityCG.cginc'));
     expect(cg.resolvedVia).toBe('cgIncludes');
 
     // 9. Virtual directory listing

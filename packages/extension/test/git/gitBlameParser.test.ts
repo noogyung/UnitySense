@@ -17,6 +17,8 @@ import {
   padOrTruncateDisplayWidth,
   parseGitBlamePorcelain,
 } from '../../src/git/gitBlameParser.ts';
+import { GitBlameConfigReader } from '../../src/git/gitBlameConfig.ts';
+import { GitBlameDecorationRenderer } from '../../src/git/gitBlameDecorations.ts';
 import {
   registerGitBlameCommands,
   RiderGitBlameProvider,
@@ -556,6 +558,55 @@ describe('RiderGitBlameProvider', () => {
       (vscode.window as unknown as { showQuickPick: typeof origShowQuickPick }).showQuickPick =
         origShowQuickPick;
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('truncates long inline commit summaries and takes inline decoration out of horizontal scroll flow', () => {
+    const parsed = parseGitBlamePorcelain(SAMPLE_PORCELAIN);
+    const shortLine = parsed[2];
+    const shortInline = formatBlameInlineText(shortLine, { nowMs: 1763900000 * 1000 });
+    assert.ok(shortInline.includes('한글 커밋 메시지 테스트'));
+    assert.equal(shortInline.includes('…'), false);
+
+    const longSummary = '    ' + 'Refactor shader variant preprocessor and fix long commit message overflow across editor '.repeat(2);
+    const longLine = {
+      ...shortLine,
+      commit: {
+        ...shortLine.commit,
+        summary: longSummary,
+      },
+    };
+    const truncatedInline = formatBlameInlineText(longLine, { nowMs: 1763900000 * 1000 });
+    assert.ok(truncatedInline.includes('…'));
+    assert.ok(measureDisplayWidth(truncatedInline) < measureDisplayWidth(longSummary));
+
+    const capturedOptions: vscode.DecorationRenderOptions[] = [];
+    const origCreateDeco = vscode.window.createTextEditorDecorationType;
+    (
+      vscode.window as unknown as {
+        createTextEditorDecorationType: typeof origCreateDeco;
+      }
+    ).createTextEditorDecorationType = ((options: vscode.DecorationRenderOptions) => {
+      capturedOptions.push(options);
+      return origCreateDeco(options);
+    }) as typeof origCreateDeco;
+
+    try {
+      const renderer = new GitBlameDecorationRenderer(new GitBlameConfigReader());
+      const inlineOption = capturedOptions.find((opt) => opt.after?.fontStyle === 'italic');
+      assert.ok(inlineOption, 'Expected inlineDecorationType options');
+      assert.match(inlineOption.after?.textDecoration ?? '', /position:\s*absolute/i);
+      assert.match(inlineOption.after?.textDecoration ?? '', /white-space:\s*nowrap/i);
+
+      const hover = renderer.buildHoverMarkdown(longLine);
+      assert.equal(hover.value.includes('\n\n    '), false, 'Leading spaces in summary must be trimmed in hover');
+      renderer.dispose();
+    } finally {
+      (
+        vscode.window as unknown as {
+          createTextEditorDecorationType: typeof origCreateDeco;
+        }
+      ).createTextEditorDecorationType = origCreateDeco;
     }
   });
 });

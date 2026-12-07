@@ -13,19 +13,51 @@ import { UnityHlslMacroPrepass } from '../../src/parser/unityHlslMacroPrepass.ts
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, '../../../..');
-const SAMPLE_SHADER = path.join(
+const FEATURE_TEST_SHADER = path.join(
   REPO_ROOT,
-  'test-fixtures',
-  'SampleUnityProject',
+  'TestUnityProject',
   'Assets',
   'Shaders',
-  'TestLit.shader',
+  'FeatureTestLit.shader',
 );
+
+/**
+ * Self-contained multi-block ShaderLab fixture covering HLSLINCLUDE + HLSLPROGRAM,
+ * 4 Properties, and 2 keyword pragma groups for 1:1 offset & pragma tests.
+ */
+const MULTI_BLOCK_SHADER_SOURCE = [
+  'Shader "UnityBrain/TestLit"',
+  '{',
+  '    Properties',
+  '    {',
+  '        _BaseMap ("Base Map", 2D) = "white" {}',
+  '        _BaseColor ("Base Color", Color) = (1, 1, 1, 1)',
+  '        _Cutoff ("Alpha Cutoff", Range(0.0, 1.0)) = 0.5',
+  '        _Smoothness ("Smoothness", Range(0.0, 1.0)) = 0.5',
+  '    }',
+  '    SubShader',
+  '    {',
+  '        Pass',
+  '        {',
+  '            HLSLINCLUDE',
+  '            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"',
+  '            ENDHLSL',
+  '            HLSLPROGRAM',
+  '            #pragma vertex Vert',
+  '            #pragma fragment Frag',
+  '            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE',
+  '            #pragma shader_feature_local _ALPHATEST_ON',
+  '            half4 Frag() : SV_Target { return 1; }',
+  '            ENDHLSL',
+  '        }',
+  '    }',
+  '}',
+].join('\n');
 
 describe('shaderLabVirtualDoc & UnityHlslMacroPrepass', () => {
   it('preserves 1:1 line and column offsets when extracting HLSLINCLUDE and HLSLPROGRAM blocks', () => {
-    const source = fs.readFileSync(SAMPLE_SHADER, 'utf8');
-    const result = extractVirtualHlslDocument(source, SAMPLE_SHADER);
+    const source = MULTI_BLOCK_SHADER_SOURCE;
+    const result = extractVirtualHlslDocument(source, 'TestLit.shader');
 
     expect(result.isShaderLab).toBe(true);
     expect(result.shaderName).toBe('UnityBrain/TestLit');
@@ -48,8 +80,8 @@ describe('shaderLabVirtualDoc & UnityHlslMacroPrepass', () => {
   });
 
   it('extracts ShaderLab Properties with exact lines and columns and pragma directives', () => {
-    const source = fs.readFileSync(SAMPLE_SHADER, 'utf8');
-    const props = parseShaderProperties(source, SAMPLE_SHADER);
+    const source = MULTI_BLOCK_SHADER_SOURCE;
+    const props = parseShaderProperties(source, 'TestLit.shader');
     expect(props.length).toBe(4);
     expect(props.map((p) => p.name)).toEqual(['_BaseMap', '_BaseColor', '_Cutoff', '_Smoothness']);
     expect(props[0].type).toBe('2D');
@@ -62,6 +94,16 @@ describe('shaderLabVirtualDoc & UnityHlslMacroPrepass', () => {
     expect(pragmas.entryPoints.map((e) => `${e.stage}:${e.name}`)).toEqual(['vertex:Vert', 'fragment:Frag']);
     expect(pragmas.keywordGroups.length).toBe(2);
     expect(pragmas.keywordGroups[0].keywords).toContain('_MAIN_LIGHT_SHADOWS_CASCADE');
+
+    // Also verify parsing against the real tracked TestUnityProject shader
+    const realSource = fs.readFileSync(FEATURE_TEST_SHADER, 'utf8');
+    const realVirtual = extractVirtualHlslDocument(realSource, FEATURE_TEST_SHADER);
+    expect(realVirtual.shaderName).toBe('TestUnity/FeatureTestLit');
+    expect(parseShaderProperties(realSource, FEATURE_TEST_SHADER).map((p) => p.name)).toEqual([
+      '_BaseColor',
+      '_RimColor',
+      '_RimPower',
+    ]);
   });
 
   it('normalizes URP/HDRP Unity HLSL macros without shifting line numbers', () => {

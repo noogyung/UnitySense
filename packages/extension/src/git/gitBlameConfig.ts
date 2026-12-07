@@ -9,6 +9,8 @@ import {
   type GitBlameDateFormat,
 } from './gitBlameParser.ts';
 
+export type GitBlameWrapContinuationMode = 'align' | 'native';
+
 const SAFE_CSS_COLOR_RE =
   /^(?:#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\(\s*\d{1,3}%?(?:\s*,\s*\d{1,3}%?){2}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)|var\(--[a-zA-Z0-9-]+\)|[a-zA-Z]{3,24})$/i;
 
@@ -127,5 +129,11 @@ export class GitBlameConfigReader {
     return typeof raw === 'string'
       ? sanitizeCssColor(raw, 'rgba(148, 163, 184, 0.65)')
       : 'rgba(148, 163, 184, 0.65)';
+  }
+
+  /** Returns `'align'` (default, aligns wrapped Visual Row 2+ past blame column) or `'native'` (zero CSS offset). */
+  public getWrapContinuationMode(): GitBlameWrapContinuationMode {
+    const raw = this.getConfig().get<string>('gitBlame.wrapContinuationMode', 'align');
+    return raw === 'native' ? 'native' : 'align';
   }
 }

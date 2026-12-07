@@ -135,13 +135,6 @@ export function computeApplyOverlayPlan(params: {
     }
   }
 
-  if (
-    currentSemanticRules['excludedCode:csharp'] === '#6E7681' &&
-    !Object.prototype.hasOwnProperty.call(existingBackup?.previousSemanticRules ?? {}, 'excludedCode:csharp')
-  ) {
-    delete currentSemanticRules['excludedCode:csharp'];
-  }
-
   return {
     backupToSave,
     nextSemantic: {
