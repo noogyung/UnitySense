@@ -4,6 +4,8 @@ All notable changes to the **UnitySense** extension will be documented in this f
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-08
+
 ### Removed
 - **UnitySense Shaders 탐색기 뷰 제거**: 탐색기 사이드바의 `UnitySense Shaders`(`unitySense.shaderExplorer`) 뷰 및 `unitySense.refreshShaderExplorer` 명령을 제거했습니다.
 
