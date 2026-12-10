@@ -609,4 +609,56 @@ describe('RiderGitBlameProvider', () => {
       ).createTextEditorDecorationType = origCreateDeco;
     }
   });
+
+  it('excludes embedded Peek View editors (viewColumn === undefined) from left Git Blame gutter decorations', async () => {
+    fs.mkdirSync(TEST_OUTPUT_ROOT, { recursive: true });
+    const tmpDir = fs.mkdtempSync(path.join(TEST_OUTPUT_ROOT, 'unitysense-peek-blame-'));
+    const filePath = path.join(tmpDir, 'PeekTarget.cs');
+    const content = ['line1', 'line2', 'line3', 'line4'].join('\n');
+    fs.writeFileSync(filePath, content, 'utf8');
+
+    try {
+      vscode.__mock.configStore.set('unitySense.gitBlame.enabled', true);
+      vscode.__mock.configStore.set('unitySense.gitBlame.showGutterColumn', true);
+      vscode.__mock.configStore.set('unitySense.gitBlame.inlineCurrentLine', true);
+
+      const uri = vscode.Uri.file(filePath);
+      const doc = vscode.__mock.createTextDocument(uri, content, 'csharp');
+
+      const mainDecos = new Map<string, readonly unknown[]>();
+      const peekDecos = new Map<string, readonly unknown[]>();
+
+      const mainEditor = {
+        document: doc,
+        viewColumn: 1,
+        selection: new vscode.Selection(new vscode.Position(0, 0), new vscode.Position(0, 0)),
+        setDecorations: (type: vscode.TextEditorDecorationType, ranges: readonly unknown[]) => {
+          mainDecos.set(type.key, ranges);
+        },
+      } as unknown as vscode.TextEditor;
+
+      const peekEditor = {
+        document: doc,
+        viewColumn: undefined,
+        selection: new vscode.Selection(new vscode.Position(0, 0), new vscode.Position(0, 0)),
+        setDecorations: (type: vscode.TextEditorDecorationType, ranges: readonly unknown[]) => {
+          peekDecos.set(type.key, ranges);
+        },
+      } as unknown as vscode.TextEditor;
+
+      const provider = new RiderGitBlameProvider(async () => SAMPLE_PORCELAIN);
+      await provider.refreshEditor(mainEditor);
+      await provider.refreshEditor(peekEditor);
+
+      const mainNonEmpty = Array.from(mainDecos.values()).filter((arr) => arr.length > 0);
+      assert.ok(mainNonEmpty.length >= 2, 'Main workbench editor should receive left Git Blame decorations');
+
+      const peekNonEmpty = Array.from(peekDecos.values()).filter((arr) => arr.length > 0);
+      assert.equal(peekNonEmpty.length, 0, 'Embedded Peek View editor must NOT receive Git Blame decorations');
+
+      provider.dispose();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

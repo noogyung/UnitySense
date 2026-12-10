@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { GitBlameConfigReader } from './gitBlameConfig.ts';
 import { GitBlameDecorationRenderer } from './gitBlameDecorations.ts';
+import { DecoratedSpanTracker, isEmbeddedPeekEditor } from './gitBlameEditorUtils.ts';
 import type { GitBlameLineInfo } from './gitBlameParser.ts';
 import { defaultGitBlameRunner, GitBlameCache, type GitBlameRunner } from './gitBlameRunner.ts';
 
@@ -31,6 +32,7 @@ export class RiderGitBlameProvider implements vscode.Disposable {
   private readonly gutterGenerations = new WeakMap<vscode.TextEditor, number>();
   private readonly inlineGenerations = new WeakMap<vscode.TextEditor, number>();
   private readonly statusBarGenerations = new WeakMap<vscode.TextEditor, number>();
+  private readonly spanTracker = new DecoratedSpanTracker();
   private readonly changeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private disposed = false;
 
@@ -86,12 +88,22 @@ export class RiderGitBlameProvider implements vscode.Disposable {
       }),
       ...(typeof visibleRangesApi.onDidChangeTextEditorVisibleRanges === 'function'
         ? [visibleRangesApi.onDidChangeTextEditorVisibleRanges((event) => {
-            if (this.isAnnotated(event.textEditor.document.uri)) {
-              void this.refreshEditor(event.textEditor).catch(() => {});
+            const ed = event.textEditor;
+            if (isEmbeddedPeekEditor(ed)) {
+              this.clearAllDecorations(ed);
+              return;
+            }
+            if (this.isAnnotated(ed.document.uri) && this.spanTracker.needsRefresh(ed)) {
+              void this.refreshEditor(ed).catch(() => {});
             }
           })]
         : []),
       vscode.window.onDidChangeTextEditorSelection((event) => {
+        if (isEmbeddedPeekEditor(event.textEditor)) return;
+        this.renderer.updateWrapSelectionHighlights(
+          event.textEditor,
+          this.isAnnotated(event.textEditor.document.uri),
+        );
         if (this.config.isInlineCurrentLineEnabled()) {
           void this.renderInlineCurrentLine(event.textEditor).catch(() => {});
         } else if (this.config.isStatusBarEnabled()) {
@@ -99,7 +111,9 @@ export class RiderGitBlameProvider implements vscode.Disposable {
         }
       }),
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (!e.affectsConfiguration('unitySense.gitBlame')) return;
+        if (!e.affectsConfiguration('unitySense.gitBlame') && !e.affectsConfiguration('editor.wordWrap')) {
+          return;
+        }
         if (e.affectsConfiguration('unitySense.gitBlame.showGutterColumn')) {
           this.editorAnnotateOverrides.clear();
         }
@@ -141,6 +155,7 @@ export class RiderGitBlameProvider implements vscode.Disposable {
   }
 
   private clearAllDecorations(editor: vscode.TextEditor): void {
+    this.spanTracker.clear(editor);
     this.renderer.clearGutterDecorations(editor);
     this.renderer.clearInlineDecorations(editor);
     if (this.isActiveEditor(editor)) this.renderer.hideStatusBar();
@@ -225,6 +240,13 @@ export class RiderGitBlameProvider implements vscode.Disposable {
     const inlineGen = (this.inlineGenerations.get(editor) ?? 0) + 1;
     this.inlineGenerations.set(editor, inlineGen);
 
+    if (isEmbeddedPeekEditor(editor)) {
+      this.spanTracker.clear(editor);
+      this.renderer.clearGutterDecorations(editor);
+      this.renderer.clearInlineDecorations(editor);
+      return;
+    }
+
     if (!this.config.isFeatureEnabled()) {
       this.editorAnnotateOverrides.delete(editor.document.uri.toString());
       this.clearAllDecorations(editor);
@@ -245,7 +267,9 @@ export class RiderGitBlameProvider implements vscode.Disposable {
     if (this.gutterGenerations.get(editor) === gutterGen) {
       if (blameMap && blameMap.size > 0 && wantGutter && this.isAnnotated(editor.document.uri)) {
         this.renderer.applyGutterDecorations(editor, blameMap);
+        this.spanTracker.record(editor);
       } else {
+        this.spanTracker.clear(editor);
         this.renderer.clearGutterDecorations(editor);
       }
     }
@@ -353,11 +377,12 @@ export class RiderGitBlameProvider implements vscode.Disposable {
 
   private findVisibleEditors(uriKey: string): vscode.TextEditor[] {
     const matches = vscode.window.visibleTextEditors.filter(
-      (ed) => ed.document.uri.toString() === uriKey,
+      (ed) => !isEmbeddedPeekEditor(ed) && ed.document.uri.toString() === uriKey,
     );
     if (
       matches.length === 0 &&
       vscode.window.activeTextEditor &&
+      !isEmbeddedPeekEditor(vscode.window.activeTextEditor) &&
       vscode.window.activeTextEditor.document.uri.toString() === uriKey
     ) {
       return [vscode.window.activeTextEditor];

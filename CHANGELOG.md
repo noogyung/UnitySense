@@ -4,6 +4,17 @@ All notable changes to the **UnitySense** extension will be documented in this f
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-11
+
+### Fixed
+- **Git Blame 자동 줄바꿈 드래그 빈 선택 해결 (`gitBlameConfig.ts`, `gitBlameDecorations.ts`, `gitBlameEditorUtils.ts`, `riderGitBlameProvider.ts`)**:
+  - `unitySense.gitBlame.wrapContinuationMode` 기본값을 `'native'`로 변경하고, `'align'` 모드에서도 `editor.wordWrap` 활성화 시 선택된 텍스트 스팬에 `editor.selectionBackground`를 직접 렌더링(`buildWrapSelectionHighlightCss`)해 줄바꿈 후속 줄(Visual Row 2+) 드래그 시 끝부분이 검게 비어 보이는 선택 누락 현상을 제거했습니다.
+  - `'align'` 모드에서 `editor.wordWrap`이 `'off'`인 편집기에는 불필요한 줄바꿈 정렬/마스크 데코레이션을 적용하지 않으며, `DecoratedSpanTracker`로 이미 버퍼링된 범위 내 드래그·스크롤 시 DOM 데코레이션 재생성을 방지했습니다.
+- **정의 미리보기(Peek View) 창 좌측 Git Blame 제외 (`riderGitBlameProvider.ts`, `gitBlameEditorUtils.ts`)**:
+  - `isEmbeddedPeekEditor`(`'viewColumn' in editor && editor.viewColumn === undefined`) 판별을 추가해 F12/Alt+F12 정의 미리보기·참조 미리보기 등 임베디드 작은 창에는 좌측 Git Blame 거터 열 및 인라인 데코레이션이 표시되지 않도록 차단했습니다.
+- **파일 전환 시 C# 주석 간헐적 회색 표시 방지 (`riderTokenColorPalette.ts`, `csharpPreprocessorDecorator.ts`)**:
+  - Rider Dark TextMate 규칙에 `source.cs comment*` 및 `comment.line.documentation.cs` 폴백 스코프와 `xmlDocCommentEntityReference:csharp` / `xmlDocCommentProcessingInstruction:csharp` 시맨틱 규칙을 보강하고, Roslyn `excludedCode` 동기화 재시도를 2회(800ms, 2000ms)로 강화했습니다.
+
 ## [2.0.0] - 2026-12-08
 
 ### Removed

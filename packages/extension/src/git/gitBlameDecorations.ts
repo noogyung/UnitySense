@@ -1,7 +1,13 @@
-import path from 'node:path';
 import * as vscode from 'vscode';
 import type { GitBlameConfigReader } from './gitBlameConfig.ts';
-import { buildWrapContinuationCss } from './gitBlameFormatter.ts';
+import {
+  computeWrapSelectionRanges,
+  showGitBlameQuickPickPopup,
+} from './gitBlameEditorUtils.ts';
+import {
+  buildWrapContinuationCss,
+  buildWrapSelectionHighlightCss,
+} from './gitBlameFormatter.ts';
 import {
   computeHeatBackgroundColor,
   computeHeatStripColor,
@@ -21,6 +27,8 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
   private readonly firstCharMarkerDecorationType: vscode.TextEditorDecorationType;
   private wrapContinuationDecorationType: vscode.TextEditorDecorationType;
   private wrapGutterMaskDecorationType: vscode.TextEditorDecorationType;
+  private readonly wrapSelectionDecorationType: vscode.TextEditorDecorationType;
+  private readonly hasWrapSelectionApplied = new WeakSet<vscode.TextEditor>();
   private wrapContinuationSpecKey = '';
   private readonly inlineDecorationType: vscode.TextEditorDecorationType;
   private readonly statusBarItem: vscode.StatusBarItem | undefined;
@@ -53,6 +61,9 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
     });
     this.wrapContinuationDecorationType = this.createWrapContinuationType();
     this.wrapGutterMaskDecorationType = this.createWrapGutterMaskType();
+    this.wrapSelectionDecorationType = vscode.window.createTextEditorDecorationType({
+      textDecoration: buildWrapSelectionHighlightCss(),
+    });
     this.inlineDecorationType = vscode.window.createTextEditorDecorationType({
       after: {
         fontStyle: 'italic',
@@ -131,6 +142,37 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
     editor.setDecorations?.(this.firstCharMarkerDecorationType, []);
     editor.setDecorations?.(this.wrapContinuationDecorationType, []);
     editor.setDecorations?.(this.wrapGutterMaskDecorationType, []);
+    editor.setDecorations?.(this.wrapSelectionDecorationType, []);
+    this.hasWrapSelectionApplied.delete(editor);
+  }
+
+  /**
+   * Synchronously paints selection background onto selected text spans when `'align'` wrap mode
+   * and `editor.wordWrap` are both active, eliminating unhighlighted black holes on Visual Row 2+.
+   */
+  public updateWrapSelectionHighlights(
+    editor: vscode.TextEditor,
+    isGutterAnnotated: boolean,
+  ): void {
+    const shouldPaint =
+      isGutterAnnotated &&
+      this.config.getWrapContinuationMode() === 'align' &&
+      this.config.isWordWrapEnabled(editor.document);
+
+    const ranges = shouldPaint
+      ? computeWrapSelectionRanges(editor, VISIBLE_RANGE_BUFFER_LINES)
+      : [];
+
+    if (ranges.length === 0) {
+      if (this.hasWrapSelectionApplied.has(editor)) {
+        editor.setDecorations?.(this.wrapSelectionDecorationType, []);
+        this.hasWrapSelectionApplied.delete(editor);
+      }
+      return;
+    }
+
+    editor.setDecorations?.(this.wrapSelectionDecorationType, ranges);
+    this.hasWrapSelectionApplied.add(editor);
   }
 
   public clearInlineDecorations(editor: vscode.TextEditor): void {
@@ -161,7 +203,10 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
     const nowMs = Date.now();
     const columnDecorations: vscode.DecorationOptions[] = [];
     const stripDecorations: vscode.DecorationOptions[] = [];
-    const alignWrappedRows = this.config.getWrapContinuationMode() === 'align';
+    // Only apply CSS wrap-continuation alignment when explicitly enabled AND wordWrap is active.
+    const alignWrappedRows =
+      this.config.getWrapContinuationMode() === 'align' &&
+      this.config.isWordWrapEnabled(editor.document);
     const firstCharRanges: vscode.Range[] = [];
     const wrapContinuationRanges: vscode.Range[] = [];
     const wrapMaskRanges: vscode.Range[] = [];
@@ -259,6 +304,7 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
     editor.setDecorations?.(this.firstCharMarkerDecorationType, alignWrappedRows ? firstCharRanges : []);
     editor.setDecorations?.(this.wrapContinuationDecorationType, alignWrappedRows ? wrapContinuationRanges : []);
     editor.setDecorations?.(this.wrapGutterMaskDecorationType, alignWrappedRows ? wrapMaskRanges : []);
+    this.updateWrapSelectionHighlights(editor, true);
   }
 
   public applyInlineCurrentLine(
@@ -361,69 +407,13 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
     return md;
   }
 
-  public async showBlamePopup(
+  public showBlamePopup(
     editor: vscode.TextEditor,
     blameMap: Map<number, GitBlameLineInfo> | null,
     isAnnotated: boolean,
     onToggleGutter: () => Promise<unknown>,
   ): Promise<void> {
-    const activeLine = editor.selection?.active?.line ?? 0;
-    const info = blameMap?.get(activeLine + 1);
-    if (!info) {
-      void vscode.window.showInformationMessage(
-        '[UnitySense] 현재 파일 또는 줄에 대한 Git Blame 정보가 없습니다.',
-      );
-      return;
-    }
-
-    const authorPart = info.commit.isUncommitted
-      ? 'Not Committed Yet'
-      : info.commit.author || 'Unknown';
-    const datePart = info.commit.isUncommitted
-      ? '미커밋 변경'
-      : formatFullBlameDateTime(info.commit.authorTime);
-    const summaryText = info.commit.summary || '(커밋 메시지 없음)';
-    const headerDesc = info.commit.isUncommitted
-      ? `Line ${info.lineNumber} · 아직 커밋되지 않은 변경`
-      : `Line ${info.lineNumber} · ${authorPart} · ${datePart} · ${info.commit.shortSha}`;
-
-    interface BlamePopupItem extends vscode.QuickPickItem {
-      action: 'noop' | 'copy' | 'toggleGutter';
-    }
-    const items: BlamePopupItem[] = [
-      {
-        label: `$(git-commit) ${summaryText}`,
-        description: headerDesc,
-        action: 'noop',
-      },
-      ...(!info.commit.isUncommitted && info.commit.sha
-        ? [
-            {
-              label: `$(copy) 커밋 해시 복사 (${info.commit.shortSha})`,
-              description: info.commit.sha,
-              action: 'copy' as const,
-            },
-          ]
-        : []),
-      {
-        label: isAnnotated
-          ? '$(eye-closed) 좌측 Git Blame 열 숨기기 (Annotate 끄기)'
-          : '$(eye) 좌측 Git Blame 열 표시하기 (Annotate 켜기)',
-        description: '필요할 때만 좌측 Annotate 열을 토글합니다',
-        action: 'toggleGutter',
-      },
-    ];
-
-    const picked = await vscode.window.showQuickPick(items, {
-      title: `Git Blame — ${path.basename(editor.document.fileName)}:${info.lineNumber}`,
-      placeHolder: headerDesc,
-    });
-    if (!picked) return;
-    if (picked.action === 'copy') {
-      await vscode.commands.executeCommand('unitySense.copyBlameCommitHash', info.commit.sha);
-    } else if (picked.action === 'toggleGutter') {
-      await onToggleGutter();
-    }
+    return showGitBlameQuickPickPopup(editor, blameMap, isAnnotated, onToggleGutter);
   }
 
   public dispose(): void {
@@ -440,6 +430,7 @@ export class GitBlameDecorationRenderer implements vscode.Disposable {
     this.firstCharMarkerDecorationType.dispose();
     this.wrapContinuationDecorationType.dispose();
     this.wrapGutterMaskDecorationType.dispose();
+    this.wrapSelectionDecorationType.dispose();
     this.inlineDecorationType.dispose();
     this.statusBarItem?.dispose();
   }

@@ -242,9 +242,10 @@ export class CSharpInactiveBranchDecorator implements vscode.Disposable {
   private async syncWithRoslynExcludedCode(
     editor: vscode.TextEditor,
     gen: number,
-    allowRetry: boolean,
+    retriesLeft: number,
   ): Promise<void> {
     if (this.disposed || typeof vscode.commands?.executeCommand !== 'function') return;
+    if (!isCSharpDocument(editor.document)) return;
     let roslynRanges: CSharpInactiveRange[] | null = null;
     try {
       const legend = await vscode.commands.executeCommand<vscode.SemanticTokensLegend | undefined>(
@@ -267,15 +268,16 @@ export class CSharpInactiveBranchDecorator implements vscode.Disposable {
       return;
     }
 
-    if (allowRetry) {
+    if (retriesLeft > 0) {
       const uriKey = editor.document.uri.toString();
+      const delayMs = retriesLeft === 2 ? 800 : 2000;
       this.clearRoslynRetryTimer(uriKey);
       this.roslynRetryTimers.set(
         uriKey,
         setTimeout(() => {
           this.roslynRetryTimers.delete(uriKey);
-          void this.syncWithRoslynExcludedCode(editor, gen, false);
-        }, 1500),
+          void this.syncWithRoslynExcludedCode(editor, gen, retriesLeft - 1);
+        }, delayMs),
       );
     }
   }
@@ -301,7 +303,7 @@ export class CSharpInactiveBranchDecorator implements vscode.Disposable {
     this.applyInactiveRanges(editor, text, inactiveRanges);
 
     if (typeof vscode.commands?.executeCommand === 'function') {
-      void this.syncWithRoslynExcludedCode(editor, gen, true);
+      void this.syncWithRoslynExcludedCode(editor, gen, 2);
     }
   }
 

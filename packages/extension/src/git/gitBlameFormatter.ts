@@ -400,8 +400,26 @@ export function buildWrapContinuationCss(
 
   return [
     'none;',
-    `&:not([class*="ced-"] ~ &) { margin-left: calc(${totalCh}ch + 12px); }`,
+    `&:not([class*="ced-"] ~ &) { padding-left: calc(${totalCh}ch + 12px); }`,
     `&:not([class*="ced-"] ~ &)::before { content: "${spacerPad}${barGlyph}"; position: absolute; left: 0; top: 0; width: ${totalCh}ch; height: 100%; overflow: clip; white-space: pre; box-sizing: content-box; border-right: 12px solid var(--vscode-editor-background); color: ${barColor}; background-color: var(--vscode-editor-background); background-image: linear-gradient(${bg}, ${bg}); font-style: normal; font-weight: normal; user-select: none; pointer-events: none; z-index: 1; }`,
+    'border-spacing: 0',
+  ].join(' ');
+}
+
+/**
+ * Builds CSS for selected text spans in `'align'` wrap-continuation mode.
+ * Because Monaco's `.selected-text` overlay starts at x=0 and ends `totalCh + 12px` short
+ * of CSS-shifted continuation rows, painting `editor.selectionBackground` directly on
+ * selected spans (with `padding-block: 2px` to cover inline font-box vertical hairlines
+ * and without opaque black `editor.background` so dimmed `#ifdef` lines stay blue)
+ * eliminates black holes on Visual Row 2+.
+ */
+export function buildWrapSelectionHighlightCss(): string {
+  return [
+    'none;',
+    'background-color: var(--vscode-editor-selectionBackground);',
+    'padding-top: 1px;',
+    'padding-bottom: 1px;',
     'border-spacing: 0',
   ].join(' ');
 }

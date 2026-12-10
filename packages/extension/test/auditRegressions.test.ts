@@ -18,7 +18,10 @@ import { UnityCSharpPreprocessorCompletionProvider } from '../src/completion/uni
 import type { ProjectSettingsCache, UnityProjectContext } from '../src/contracts/index.ts';
 import { GitBlameConfigReader, sanitizeCssColor } from '../src/git/gitBlameConfig.ts';
 import { GitBlameDecorationRenderer } from '../src/git/gitBlameDecorations.ts';
-import { buildWrapContinuationCss } from '../src/git/gitBlameFormatter.ts';
+import {
+  buildWrapContinuationCss,
+  buildWrapSelectionHighlightCss,
+} from '../src/git/gitBlameFormatter.ts';
 import { findCustomEditorAtPosition } from '../src/shader/shaderCustomEditorResolver.ts';
 import {
   findFallbackOrUsePassAtPosition,
@@ -287,7 +290,7 @@ describe('Master Forensic Audit Regressions', () => {
     expect(kwRule?.scope).not.toContain('meta.preprocessor.cs');
   });
 
-  it('emits wrap-continuation alignment ranges with selection-bleed masking by default and supports native mode', async () => {
+  it('defaults to native wrap-continuation mode (no drag-selection offset) and supports opt-in align mode when wordWrap is on', async () => {
     const doc = vscode.__mock.createTextDocument(vscode.Uri.file('D:/Repo/WrapTest.cs'), 'int a = 1;', 'csharp');
     const capturedWidths: Array<unknown> = [];
     const capturedRanges: vscode.Range[][] = [];
@@ -329,16 +332,47 @@ describe('Master Forensic Audit Regressions', () => {
           },
         ],
       ]);
-      // 1. Default ('align'): emits fixed column widths + wrap-continuation alignment & isWholeLine mask ranges + opaque selection mask CSS
+      // 1. Default ('native'): keeps fixed column widths and emits zero wrap-continuation CSS ranges
       renderer.applyGutterDecorations(mockEditor, blameMap);
       expect(capturedWidths).toEqual(['22ch', '1ch']);
-      expect(capturedRanges.length).toBe(3);
+      expect(capturedRanges).toEqual([]);
+
+      // 2. Opt-in 'align' mode with wordWrap=on: emits wrap-continuation alignment, mask, & selection highlight ranges
+      capturedWidths.length = 0;
+      capturedRanges.length = 0;
+      await vscode.workspace.getConfiguration('unitySense').update('gitBlame.wrapContinuationMode', 'align', true);
+      (mockEditor as unknown as { selections: vscode.Selection[] }).selections = [
+        new vscode.Selection(new vscode.Position(0, 0), new vscode.Position(0, 10)),
+      ];
+      renderer.applyGutterDecorations(mockEditor, blameMap);
+      expect(capturedWidths).toEqual(['22ch', '1ch']);
+      expect(capturedRanges.length).toBe(4);
       expect(capturedRanges[0][0]).toEqual(new vscode.Range(0, 0, 0, 1));
       expect(capturedRanges[1][0]).toEqual(new vscode.Range(0, 1, 0, 10));
       expect(capturedRanges[2][0]).toEqual(new vscode.Range(0, 0, 0, 0));
+      expect(capturedRanges[3][0]).toEqual(new vscode.Range(0, 1, 0, 10));
+
+      const selCss = buildWrapSelectionHighlightCss();
+      expect(selCss).toContain('background-color: var(--vscode-editor-selectionBackground)');
+      expect(selCss).toContain('padding-top: 1px');
+      expect(selCss).toContain('padding-bottom: 1px');
+
+      // Clearing selection removes wrap-selection highlight without touching gutter
+      (mockEditor as unknown as { selections: vscode.Selection[] }).selections = [
+        new vscode.Selection(new vscode.Position(0, 0), new vscode.Position(0, 0)),
+      ];
+      renderer.updateWrapSelectionHighlights(mockEditor, true);
+
+      // 3. Opt-in 'align' mode with wordWrap=off: skips wrap-continuation ranges completely
+      capturedWidths.length = 0;
+      capturedRanges.length = 0;
+      await vscode.workspace.getConfiguration('editor').update('wordWrap', 'off', true);
+      renderer.applyGutterDecorations(mockEditor, blameMap);
+      expect(capturedWidths).toEqual(['22ch', '1ch']);
+      expect(capturedRanges).toEqual([]);
 
       const css = buildWrapContinuationCss(20, false, '', '');
-      expect(css).toContain('margin-left: calc(23ch + 12px)');
+      expect(css).toContain('padding-left: calc(23ch + 12px)');
       expect(css).toContain('background-color: var(--vscode-editor-background)');
       expect(css).toContain('background-image: linear-gradient(');
       expect(css).toContain('border-right: 12px solid var(--vscode-editor-background)');
@@ -346,15 +380,12 @@ describe('Master Forensic Audit Regressions', () => {
       expect(css).not.toContain(', var(--vscode-editor-background)');
       expect(css).toContain('user-select: none');
 
-      // 2. 'native' mode: keeps fixed column widths and emits zero wrap-continuation ranges
-      capturedWidths.length = 0;
-      capturedRanges.length = 0;
-      await vscode.workspace.getConfiguration('unitySense').update('gitBlame.wrapContinuationMode', 'native', true);
-      renderer.applyGutterDecorations(mockEditor, blameMap);
-      expect(capturedWidths).toEqual(['22ch', '1ch']);
-      expect(capturedRanges).toEqual([]);
+      // 4. Rider Dark comment TextMate scopes include source.cs fallback rules
+      const commentRule = RIDER_DARK_TEXTMATE_RULES.find((r) => r.name?.includes('Comments & Documentation'));
+      expect(commentRule?.scope).toContain('source.cs comment');
+      expect(commentRule?.scope).toContain('source.cs comment.block.documentation');
     } finally {
-      await vscode.workspace.getConfiguration('unitySense').update('gitBlame.wrapContinuationMode', 'align', true);
+      await vscode.workspace.getConfiguration('unitySense').update('gitBlame.wrapContinuationMode', 'native', true);
       await vscode.workspace.getConfiguration('editor').update('wordWrap', 'off', true);
       renderer.dispose();
     }
