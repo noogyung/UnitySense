@@ -2,7 +2,7 @@
   "name": "unitysense",
   "displayName": "UnitySense",
   "description": "JetBrains Rider 수준의 Unity 개발 지능형 지원 확장 (ShaderLab/HLSL LSP, Roslyn 분석기, YAML 에셋 인덱서, .meta 자동 동기화).",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "publisher": "noogkim",
   "author": {
     "name": "NoogKim"
@@ -420,12 +420,12 @@
           },
           "unitySense.gitBlame.wrapContinuationMode": {
             "type": "string",
-            "enum": ["native", "align"],
+            "enum": ["align", "native"],
             "enumDescriptions": [
-              "후속 줄에 CSS 오프셋을 적용하지 않아 자동 줄바꿈 상태에서도 드래그·선택·커서 좌표가 100% 정확하게 동작하며 빈 선택이 발생하지 않습니다. (기본값)",
-              "자동 줄바꿈된 후속 줄(Visual Row 2+)을 좌측 Blame 열 오른쪽에 맞춰 시각적으로 정렬합니다. (Monaco 구조상 후속 줄 드래그 시 좌표 오차나 빈 선택이 발생할 수 있음)"
+              "자동 줄바꿈된 후속 줄(Visual Row 2+)을 좌측 Blame 열 오른쪽에 맞춰 정렬하고, 드래그 선택 시에도 빈틈없이 하이라이트를 채웁니다. (기본값)",
+              "후속 줄에 CSS 오프셋을 적용하지 않아 줄바꿈된 줄이 좌측 0열부터 표시됩니다."
             ],
-            "default": "native",
+            "default": "align",
             "description": "[UnitySense] 좌측 Git Blame 열 활성화 상태에서 자동 줄바꿈(editor.wordWrap) 시 후속 시각 줄 정렬 방식입니다."
           }
         }

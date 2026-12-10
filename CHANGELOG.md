@@ -4,6 +4,12 @@ All notable changes to the **UnitySense** extension will be documented in this f
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-11
+
+### Fixed
+- **Git Blame 자동 줄바꿈 기본 정렬 모드 복원 (`gitBlameConfig.ts`, `package.json`)**:
+  - `unitySense.gitBlame.wrapContinuationMode` 기본값을 `'align'`으로 복원해 별도 설정 없이도 자동 줄바꿈된 후속 줄(Visual Row 2+)이 좌측 Blame 열 아래로 침범하지 않고 오른쪽으로 깔끔하게 정렬되며 드래그 선택 하이라이트도 빈틈없이 유지되도록 수정했습니다.
+
 ## [2.0.1] - 2026-12-11
 
 ### Fixed

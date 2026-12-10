@@ -290,7 +290,7 @@ describe('Master Forensic Audit Regressions', () => {
     expect(kwRule?.scope).not.toContain('meta.preprocessor.cs');
   });
 
-  it('defaults to native wrap-continuation mode (no drag-selection offset) and supports opt-in align mode when wordWrap is on', async () => {
+  it('defaults to align wrap-continuation mode when wordWrap is on, skips align when wordWrap is off, and supports native mode', async () => {
     const doc = vscode.__mock.createTextDocument(vscode.Uri.file('D:/Repo/WrapTest.cs'), 'int a = 1;', 'csharp');
     const capturedWidths: Array<unknown> = [];
     const capturedRanges: vscode.Range[][] = [];
@@ -332,15 +332,7 @@ describe('Master Forensic Audit Regressions', () => {
           },
         ],
       ]);
-      // 1. Default ('native'): keeps fixed column widths and emits zero wrap-continuation CSS ranges
-      renderer.applyGutterDecorations(mockEditor, blameMap);
-      expect(capturedWidths).toEqual(['22ch', '1ch']);
-      expect(capturedRanges).toEqual([]);
-
-      // 2. Opt-in 'align' mode with wordWrap=on: emits wrap-continuation alignment, mask, & selection highlight ranges
-      capturedWidths.length = 0;
-      capturedRanges.length = 0;
-      await vscode.workspace.getConfiguration('unitySense').update('gitBlame.wrapContinuationMode', 'align', true);
+      // 1. Default ('align') with wordWrap=on: emits wrap-continuation alignment, mask, & selection highlight ranges
       (mockEditor as unknown as { selections: vscode.Selection[] }).selections = [
         new vscode.Selection(new vscode.Position(0, 0), new vscode.Position(0, 10)),
       ];
@@ -363,10 +355,19 @@ describe('Master Forensic Audit Regressions', () => {
       ];
       renderer.updateWrapSelectionHighlights(mockEditor, true);
 
-      // 3. Opt-in 'align' mode with wordWrap=off: skips wrap-continuation ranges completely
+      // 2. Default ('align') with wordWrap=off: skips wrap-continuation ranges completely
       capturedWidths.length = 0;
       capturedRanges.length = 0;
       await vscode.workspace.getConfiguration('editor').update('wordWrap', 'off', true);
+      renderer.applyGutterDecorations(mockEditor, blameMap);
+      expect(capturedWidths).toEqual(['22ch', '1ch']);
+      expect(capturedRanges).toEqual([]);
+
+      // 3. Opt-in 'native' mode even with wordWrap=on: emits zero wrap-continuation ranges
+      capturedWidths.length = 0;
+      capturedRanges.length = 0;
+      await vscode.workspace.getConfiguration('editor').update('wordWrap', 'on', true);
+      await vscode.workspace.getConfiguration('unitySense').update('gitBlame.wrapContinuationMode', 'native', true);
       renderer.applyGutterDecorations(mockEditor, blameMap);
       expect(capturedWidths).toEqual(['22ch', '1ch']);
       expect(capturedRanges).toEqual([]);
@@ -385,7 +386,7 @@ describe('Master Forensic Audit Regressions', () => {
       expect(commentRule?.scope).toContain('source.cs comment');
       expect(commentRule?.scope).toContain('source.cs comment.block.documentation');
     } finally {
-      await vscode.workspace.getConfiguration('unitySense').update('gitBlame.wrapContinuationMode', 'native', true);
+      await vscode.workspace.getConfiguration('unitySense').update('gitBlame.wrapContinuationMode', 'align', true);
       await vscode.workspace.getConfiguration('editor').update('wordWrap', 'off', true);
       renderer.dispose();
     }

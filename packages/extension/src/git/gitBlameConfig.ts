@@ -131,10 +131,10 @@ export class GitBlameConfigReader {
       : 'rgba(148, 163, 184, 0.65)';
   }
 
-  /** Returns `'native'` (default, zero CSS offset so drag/selection is 100% accurate on wrapped lines) or `'align'`. */
+  /** Returns `'align'` (default, aligns wrapped Visual Row 2+ past blame column with seamless selection highlight) or `'native'` (zero CSS offset). */
   public getWrapContinuationMode(): GitBlameWrapContinuationMode {
-    const raw = this.getConfig().get<string>('gitBlame.wrapContinuationMode', 'native');
-    return raw === 'align' ? 'align' : 'native';
+    const raw = this.getConfig().get<string>('gitBlame.wrapContinuationMode', 'align');
+    return raw === 'native' ? 'native' : 'align';
   }
 
   /** Returns true when VS Code `editor.wordWrap` is enabled (`!== 'off'`) for the given document. */
